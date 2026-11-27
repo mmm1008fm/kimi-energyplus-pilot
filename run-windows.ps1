@@ -38,14 +38,12 @@ try {
         & $runner -m pip install --disable-pip-version-check -q -r requirements.txt
         if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
         if (-not $env:MOONSHOT_API_KEY) {
-            $secret = Read-Host "Kimi API key (hidden)" -AsSecureString
-            $env:MOONSHOT_API_KEY = [System.Net.NetworkCredential]::new("", $secret).Password
-            $temporaryKey = $true
+            & $runner windows_key.py
+            if ($LASTEXITCODE -ne 0) { throw "Windows Credential Manager setup failed." }
         }
     }
     & $runner pilot.py $Mode --energyplus $EnergyPlus --cases $Cases --budget-usd 10
     if ($LASTEXITCODE -ne 0) { throw "Pilot stopped. See the diagnostic above." }
 } finally {
-    if ($temporaryKey) { Remove-Item Env:MOONSHOT_API_KEY -ErrorAction SilentlyContinue }
     Pop-Location
 }

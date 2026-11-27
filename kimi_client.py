@@ -19,7 +19,13 @@ class MeteredClient:
     def __init__(self, directory, budget):
         self.budget = budget
         self.db = directory / "calls.sqlite"
-        self.client = OpenAI(api_key=os.environ["MOONSHOT_API_KEY"], base_url=BASE,
+        key = os.environ.get("MOONSHOT_API_KEY")
+        if not key and os.name == "nt":
+            from windows_key import load
+            key = load()
+        if not key:
+            raise RuntimeError("Set MOONSHOT_API_KEY or save it with the Windows launcher")
+        self.client = OpenAI(api_key=key, base_url=BASE,
                              max_retries=0, timeout=300)
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, cost REAL, record TEXT)")
@@ -40,7 +46,7 @@ class MeteredClient:
             if "completion_id" not in record:
                 record["completion_id"] = record.pop("request_id", None)
             return {**record, "payload_sha256": payload_hash, "replayed": True}
-        estimate = self.client.post("/tokenizers/estimate-token-count", cast_to=httpx.Response,
+        estimate = self.client.with_options(max_retries=3).post("/tokenizers/estimate-token-count", cast_to=httpx.Response,
                                     body={"model": MODEL, "messages": messages}).json()["data"]["total_tokens"]
         if short_limit and estimate > short_limit:
             raise ValueError(f"{label}: short-context limit exceeded ({estimate})")
