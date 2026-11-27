@@ -1,6 +1,6 @@
 # Recovering Silent Schedule Faults in Building Energy Models
 
-This pilot tests whether a long-context language model can repair a valid but incorrect thermostat reference in a commercial building simulation. The endpoint is recovery of hourly electricity demand and zone temperature during a held-out weather interval. Controls use the physical simulator only. Kimi measurements are pending.
+Can a long-context model reduce the number of simulator evaluations required to recover a misassigned thermostat schedule? On eight public Chicago building models, graph-ranked search recovered all eight hidden-week traces in 27 open-week proposals. With a limit of two proposals per building, it recovered six. This gives the model a measurable target under a fixed simulation budget. Kimi measurements are pending.
 
 ## Experimental design
 
@@ -70,7 +70,24 @@ The control columns are measured on the hidden week with EnergyPlus 22.1.0. A ch
 | Primary School | 2.220 | ✓ | — | — | — | — |
 | Large Office | 3.066 | ✓ | — | — | — | — |
 
-The first eight cases yielded 0/8 damaged, 8/8 inverse-control and 5/8 graph passes. Report model performance against this 5/8 baseline. The 10-case extension yielded 0/10, 10/10 and 7/10 respectively.
+The first eight cases yielded 0/8 damaged, 8/8 inverse-control and 5/8 graph passes. The 10-case extension yielded 0/10, 10/10 and 7/10 respectively.
+
+### Search control and decision rule
+
+A second classical control uses the graph edit first, then tries legal substitutions ranked by same-field peer frequency, with deterministic tie-breaking. Each proposal receives the same rounded hourly open-week residuals as the model. Search ranks candidates by the sum of the two normalized squared residuals and stops at zero loss or exhaustion. Ties retain the earlier candidate. Choices are frozen before the held-out week is scored. Proposal counts include rejected and cached evaluations and exclude reference generation and final scoring.
+
+| Cohort | Method | Held-out passes | Total open-week proposals |
+|---|---|---:|---:|
+| Primary, 8 buildings | Search, at most two proposals | 6/8 | 11 |
+| Primary, 8 buildings | Search until stopping rule | 8/8 | 27 |
+| Extended, 10 buildings | Search, at most two proposals | 8/10 | 13 |
+| Extended, 10 buildings | Search until stopping rule | 10/10 | 29 |
+
+Full Service Restaurant and Warehouse required 11 and 9 proposals, respectively, under the published ordering. These are identified development cases. Their discovery cannot serve as independent confirmation of model performance. [Per-building search measurements](search-controls.csv)
+
+Run the control with `python search_control.py --energyplus PATH_TO_EXECUTABLE --cases 8`. Its results include each candidate and open-week loss in `runs/search/results.json`. The Kimi runner reports `bm25_selected` and `full_selected`, selecting from the damaged state and up to two proposals by the identical open-week loss. Pass rate is measured on the hidden week. The selected rows reuse previously billed calls.
+
+For the funding decision, report paired transitions against both the two-proposal search control and short-context Kimi. Report total proposals, billed tokens, estimated USD and elapsed API time. Attribute a context benefit only when full-context Kimi recovers cases missed by short-context Kimi under matched feedback. Propose scaling only if a gain in physical recovery or simulator economy survives a subsequent building-family holdout. An equal score at higher cost is evidence for retaining the classical workflow. Report these eight buildings as exploratory throughout.
 
 ## Repository and outputs
 
@@ -82,5 +99,6 @@ The first eight cases yielded 0/8 damaged, 8/8 inverse-control and 5/8 graph pas
 | `pilot.py` | Paired experiment and JSON/CSV export |
 | `requirements.txt`, `run-windows.ps1` | Pinned client dependencies and Windows entry point |
 | `controls.csv` | Recorded simulator-only control measurements |
+| `search_control.py`, `search-controls.csv` | Simulator-guided search and measured results at two budgets |
 
 Kimi runs produce `runs/kimi/results.json` and `runs/kimi/results.csv`. JSON retains the complete provider usage object. CSV includes case, arm and round, request ID, returned model ID, patch, prompt and completion tokens, cached and cache-write counts if reported, estimated USD, latency, stop reason, power NRMSE, zone RMSE and pass status. Invalid model outputs count as failures. Results are exported after each completed building; compare the planned and completed case counts before reporting. The local SQLite ledger also preserves completed calls from an interrupted case.

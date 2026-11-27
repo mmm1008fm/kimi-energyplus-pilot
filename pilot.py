@@ -12,7 +12,7 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
-from methods import SYSTEM, diagnostics, graph_patch, model_context
+from methods import SYSTEM, diagnostics, graph_patch, model_context, open_loss
 from simulation import CASES, HEAT, WEATHER, fetch, load_case, patched, save, score, traces
 
 
@@ -51,11 +51,15 @@ def run_case(case, work, exe, weather, api):
         raise RuntimeError(f"Oracle did not recover {name}")
     if api is None:
         return rows
-    diagnostic = json.dumps(diagnostics(refs[8], faults[8]), separators=(",", ":"))
+    initial_feedback = diagnostics(refs[8], faults[8])
+    diagnostic = json.dumps(initial_feedback, separators=(",", ":"))
+    initial_residuals = initial_feedback["observed_minus_reference"]
     for arm in ("bm25", "full"):
         evidence = model_context(broken, zone, arm)
         prompt = f"Affected zone: {zone}\nOpen-week errors: {diagnostic}\nModel records:\n{evidence}"
         feedback = ""
+        best_loss = open_loss(initial_residuals, initial_residuals)
+        selected = {"action": None, "selected_step": 0, **damaged}
         for step in (1, 2):
             messages = [{"role": "system", "content": SYSTEM},
                         {"role": "user", "content": prompt + feedback}]
@@ -73,6 +77,11 @@ def run_case(case, work, exe, weather, api):
             except ValueError:
                 result, public = {"pass": False, "error": "Invalid or incomplete JSON"}, {"invalid": "Invalid or incomplete JSON"}
             usage = record["usage"]
+            if "observed_minus_reference" in public:
+                loss = open_loss(public["observed_minus_reference"], initial_residuals)
+                if loss < best_loss:
+                    best_loss = loss
+                    selected = {"action": action, "selected_step": step, **result}
             details = usage.get("prompt_tokens_details") or {}
             rows.append({"case": name, "method": f"{arm}_{step}", "action": action, **result,
                          "request_id": record["request_id"], "model": record["model"],
@@ -82,6 +91,7 @@ def run_case(case, work, exe, weather, api):
                          "cost_usd": record["cost_usd"], "elapsed_s": record["elapsed_s"]})
             # Independent single-turn repair prompts contain only the previous proposal and public diagnostics.
             feedback = "\nPrevious proposal: " + json.dumps(action) + "\nOpen-week evaluation: " + json.dumps(public)
+        rows.append({"case": name, "method": f"{arm}_selected", **selected})
     return rows
 
 

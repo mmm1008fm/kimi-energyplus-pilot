@@ -68,3 +68,32 @@ def diagnostics(reference, observed):
                        round(sum(b[5]-a[5] for a,b in pairs)/7, 3)])
     return {"columns": ["hour_ending", "mean_power_error_W", "mean_zone_temperature_error_C"],
             "observed_minus_reference": values}
+
+
+def open_loss(residuals, original_residuals):
+    """Normalize each channel by its pre-repair RMS using only the public residuals."""
+    loss = 0
+    for col in (1, 2):
+        scale = sum(row[col] ** 2 for row in original_residuals)
+        loss += sum(row[col] ** 2 for row in residuals) / max(scale, 1e-12)
+    return loss
+
+
+def ranked_schedule_edits(model, zone):
+    """Search the same zone and edit vocabulary exposed to the language model."""
+    first = graph_patch(model, zone)
+    target = first["object"]
+    yield first
+    # Peers in the same field provide a stronger prior than unrelated schedules.
+    peers = {field: Counter(v[field] for name, v in model[DUAL].items() if name != target)
+             for field in (HEAT, COOL)}
+    candidates = []
+    for name, schedule in model["Schedule:Compact"].items():
+        if schedule.get("schedule_type_limits_name", "").lower() != "temperature":
+            continue
+        for field in (HEAT, COOL):
+            if name == model[DUAL][target][field] or (name == first["schedule"] and field == first["field"]):
+                continue
+            candidates.append((-peers[field][name], field, name))
+    for _, field, name in sorted(candidates):
+        yield {"object": target, "field": field, "schedule": name}
