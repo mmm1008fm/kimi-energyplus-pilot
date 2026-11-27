@@ -21,7 +21,7 @@ def save(key):
     if not key or not key.isascii() or any(ch.isspace() for ch in key):
         raise ValueError("Expected an ASCII API key without whitespace")
     win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": TARGET,
-                         "UserName": "Kimi international API", "CredentialBlob": key.encode("utf-16-le"),
+                         "UserName": "Kimi international API", "CredentialBlob": key,
                          "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE}, 0)
     if load() != key:
         raise RuntimeError("Credential Manager read-back failed")
