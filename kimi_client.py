@@ -1,0 +1,79 @@
+"""Metered Kimi calls with durable reservations and idempotent local replay."""
+
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+
+import httpx
+from openai import OpenAI, RateLimitError, APIStatusError
+
+MODEL = "kimi-k3.1-pro"
+BASE = "https://api.moonshot.ai/v1"
+OUTPUT_LIMIT = 4000
+
+
+class MeteredClient:
+    def __init__(self, directory, budget):
+        self.budget = budget
+        self.db = directory / "calls.sqlite"
+        self.client = OpenAI(api_key=os.environ["MOONSHOT_API_KEY"], base_url=BASE,
+                             max_retries=0, timeout=300)
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, cost REAL, record TEXT)")
+
+    def call(self, label, messages, short_limit=None):
+        payload = {"model": MODEL, "messages": messages, "reasoning_effort": "high",
+                   "max_completion_tokens": OUTPUT_LIMIT}
+        key = hashlib.sha256(json.dumps([label, payload], sort_keys=True).encode()).hexdigest()
+        with closing(sqlite3.connect(self.db)) as con, con:
+            row = con.execute("SELECT record FROM calls WHERE key=?", (key,)).fetchone()
+        if row:
+            if row[0] is None:
+                raise RuntimeError(f"{label}: unresolved billing reservation; inspect the provider ledger before retrying")
+            return json.loads(row[0])
+        estimate = self.client.post("/tokenizers/estimate-token-count", cast_to=httpx.Response,
+                                    body={"model": MODEL, "messages": messages}).json()["data"]["total_tokens"]
+        if short_limit and estimate > short_limit:
+            raise ValueError(f"{label}: short-context limit exceeded ({estimate})")
+        if estimate + OUTPUT_LIMIT > 1048576:
+            raise ValueError(f"{label}: model context limit exceeded")
+        reserve = ((estimate + 256) * 2 + OUTPUT_LIMIT * 10) / 1e6
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            total = con.execute("SELECT coalesce(sum(cost),0) FROM calls").fetchone()[0]
+            if total + reserve > self.budget:
+                raise RuntimeError(f"Budget cap: committed USD {total:.4f}, next reserve {reserve:.4f}")
+            con.execute("INSERT INTO calls VALUES (?,?,NULL)", (key, reserve))
+        started = time.monotonic()
+        for attempt in range(4):
+            try:
+                answer = self.client.chat.completions.create(**payload)
+                break
+            except RateLimitError as exc:
+                if attempt == 3:
+                    self.release(key)
+                    raise
+                retry = exc.response.headers.get("retry-after", "")
+                time.sleep(float(retry) if retry.isdigit() else 2 ** (attempt+1))
+            except APIStatusError as exc:
+                if 400 <= exc.status_code < 500 and exc.status_code != 408:
+                    self.release(key)
+                raise
+        usage = answer.usage.model_dump()
+        details = usage.get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens") or 0
+        cost = ((usage["prompt_tokens"]-cached)*2 + cached*0.2 + usage["completion_tokens"]*10)/1e6
+        record = {"request_id": answer.id, "model": answer.model, "usage": usage,
+                  "cost_usd": cost, "elapsed_s": round(time.monotonic()-started, 3),
+                  "finish_reason": answer.choices[0].finish_reason,
+                  "content": answer.choices[0].message.content or ""}
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE calls SET cost=?,record=? WHERE key=?", (cost,json.dumps(record),key))
+        return record
+
+    def release(self, key):
+        with closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("DELETE FROM calls WHERE key=? AND record IS NULL", (key,))

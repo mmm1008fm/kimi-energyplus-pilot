@@ -1,0 +1,31 @@
+case,method,power_nrmse,zone_rmse_c,pass,action
+SmallOffice,damaged,0.014285769061840984,3.434749103945825,False,null
+SmallOffice,oracle,0.0,0.0,True,"{""object"": ""Perimeter_ZN_1 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+SmallOffice,graph,0.0,0.0,True,"{""object"": ""Perimeter_ZN_1 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+FullServiceRestaurant,damaged,0.0006702945930056307,1.8465767848644525,False,null
+FullServiceRestaurant,oracle,0.0,0.0,True,"{""object"": ""Dining DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+FullServiceRestaurant,graph,0.0017377696818395233,1.8465535421194756,False,"{""object"": ""Dining DualSPSched"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""CLGSETP_KITCHEN_SCH""}"
+MediumOffice,damaged,0.018623279605129762,4.084430519425539,False,null
+MediumOffice,oracle,0.0,0.0,True,"{""object"": ""Perimeter_top_ZN_3 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+MediumOffice,graph,0.0,0.0,True,"{""object"": ""Perimeter_top_ZN_3 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+Warehouse,damaged,0.0021439383961499676,7.595400411565945,False,null
+Warehouse,oracle,0.0,0.0,True,"{""object"": ""Office DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+Warehouse,graph,0.0021439383961499676,7.595400411565945,False,"{""object"": ""Office DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_BulkStorage_SCH""}"
+QuickServiceRestaurant,damaged,0.05626388024121856,1.631555070633454,False,null
+QuickServiceRestaurant,oracle,0.0,0.0,True,"{""object"": ""Kitchen DualSPSched"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""CLGSETP_KITCHEN_SCH""}"
+QuickServiceRestaurant,graph,0.05626388024121856,1.631555070633454,False,"{""object"": ""Kitchen DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+Stand-aloneRetail,damaged,0.14560638135018253,2.712597947791459,False,null
+Stand-aloneRetail,oracle,0.0,0.0,True,"{""object"": ""Core_Retail DualSPSched"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""CLGSETP_SCH""}"
+Stand-aloneRetail,graph,0.0,0.0,True,"{""object"": ""Core_Retail DualSPSched"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""CLGSETP_SCH""}"
+MidriseApartment,damaged,0.0007050838729873921,2.0068853859712084,False,null
+MidriseApartment,oracle,0.0,0.0,True,"{""object"": ""G N1 Apartment DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""APT_HTGSETP_SCH""}"
+MidriseApartment,graph,0.0,0.0,True,"{""object"": ""G N1 Apartment DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""APT_HTGSETP_SCH""}"
+SmallHotel,damaged,0.008306864823217462,3.2025882724548334,False,null
+SmallHotel,oracle,0.0,0.0,True,"{""object"": ""MeetingRoomFlr1 DualSPSched"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""CLGSETP_SCH""}"
+SmallHotel,graph,0.0,0.0,True,"{""object"": ""MeetingRoomFlr1 DualSPSched"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""CLGSETP_SCH""}"
+PrimarySchool,damaged,0.0007011990274672879,2.2201186915476114,False,null
+PrimarySchool,oracle,0.0,0.0,True,"{""object"": ""Offices_ZN_1_FLR_1 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+PrimarySchool,graph,0.0,0.0,True,"{""object"": ""Offices_ZN_1_FLR_1 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+LargeOffice,damaged,0.0008844318712611392,3.0656409944569556,False,null
+LargeOffice,oracle,0.0,0.0,True,"{""object"": ""Perimeter_bot_ZN_1 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
+LargeOffice,graph,0.0,0.0,True,"{""object"": ""Perimeter_bot_ZN_1 DualSPSched"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""HTGSETP_SCH""}"
