@@ -27,13 +27,19 @@ class MeteredClient:
     def call(self, label, messages, short_limit=None):
         payload = {"model": MODEL, "messages": messages, "reasoning_effort": "high",
                    "max_completion_tokens": OUTPUT_LIMIT}
+        payload_hash = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         key = hashlib.sha256(json.dumps([label, payload], sort_keys=True).encode()).hexdigest()
         with closing(sqlite3.connect(self.db)) as con, con:
             row = con.execute("SELECT record FROM calls WHERE key=?", (key,)).fetchone()
         if row:
             if row[0] is None:
                 raise RuntimeError(f"{label}: unresolved billing reservation; inspect the provider ledger before retrying")
-            return json.loads(row[0])
+            record = json.loads(row[0])
+            # Records written before transport IDs were tracked used this key
+            # for the completion ID returned in the JSON body.
+            if "completion_id" not in record:
+                record["completion_id"] = record.pop("request_id", None)
+            return {**record, "payload_sha256": payload_hash, "replayed": True}
         estimate = self.client.post("/tokenizers/estimate-token-count", cast_to=httpx.Response,
                                     body={"model": MODEL, "messages": messages}).json()["data"]["total_tokens"]
         if short_limit and estimate > short_limit:
@@ -66,13 +72,15 @@ class MeteredClient:
         details = usage.get("prompt_tokens_details") or {}
         cached = details.get("cached_tokens") or 0
         cost = ((usage["prompt_tokens"]-cached)*2 + cached*0.2 + usage["completion_tokens"]*10)/1e6
-        record = {"request_id": answer.id, "model": answer.model, "usage": usage,
+        record = {"request_id": getattr(answer, "_request_id", None), "completion_id": answer.id,
+                  "created_unix": answer.created, "payload_sha256": payload_hash,
+                  "model": answer.model, "usage": usage, "dispatch_attempts": attempt + 1,
                   "cost_usd": cost, "elapsed_s": round(time.monotonic()-started, 3),
                   "finish_reason": answer.choices[0].finish_reason,
                   "content": answer.choices[0].message.content or ""}
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("UPDATE calls SET cost=?,record=? WHERE key=?", (cost,json.dumps(record),key))
-        return record
+        return {**record, "replayed": False}
 
     def release(self, key):
         with closing(sqlite3.connect(self.db)) as con, con:

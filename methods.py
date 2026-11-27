@@ -18,18 +18,36 @@ def words(text):
 
 
 def model_context(model, zone, arm):
-    objects = [json.dumps([kind, name, fields], separators=(",", ":"))
-               for kind, members in sorted(model.items()) if not kind.startswith("Output")
-               for name, fields in sorted(members.items())]
-    if arm == "full":
+    if arm == "graph_context":
+        # The affected-zone observation is public. Include every legal schedule,
+        # including schedules with no thermostat references after fault injection.
+        records = [
+            ("ZoneControl:Thermostat", name, fields)
+            for name, fields in sorted(model["ZoneControl:Thermostat"].items())
+            if fields["zone_or_zonelist_name"].casefold() == zone.casefold()
+        ]
+        records.extend((DUAL, name, fields) for name, fields in sorted(model[DUAL].items()))
+        records.extend(
+            ("Schedule:Compact", name, fields)
+            for name, fields in sorted(model["Schedule:Compact"].items())
+            if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
+        )
+    elif arm in {"full", "bm25"}:
+        records = [(kind, name, fields)
+                   for kind, members in sorted(model.items()) if not kind.startswith("Output")
+                   for name, fields in sorted(members.items())]
+    else:
+        raise ValueError(f"Unknown evidence arm: {arm}")
+    objects = [json.dumps(record, separators=(",", ":")) for record in records]
+    if arm != "bm25":
         return "\n".join(objects)
     # Split long objects into windows as well as indexing short objects independently.
     chunks = [obj[i:i+2000] for obj in objects for i in range(0, len(obj), 1800)]
     counts = [Counter(words(chunk)) for chunk in chunks]
     lengths = [sum(c.values()) for c in counts]
     avg = sum(lengths) / len(lengths)
-    query = set(words(zone + " ZoneControl ThermostatSetpoint DualSetpoint Schedule Compact "
-                      "heating cooling setpoint temperature schedule name"))
+    query = sorted(set(words(zone + " ZoneControl ThermostatSetpoint DualSetpoint Schedule Compact "
+                             "heating cooling setpoint temperature schedule name")))
     idf = {w: math.log(1 + (len(chunks) - df + 0.5) / (df + 0.5))
            for w in query for df in [sum(w in c for c in counts)]}
     scores = [sum(idf[w] * c[w] * 2.2 / (c[w] + 1.2 * (0.25 + 0.75 * n / avg)) for w in query)
@@ -46,7 +64,11 @@ def model_context(model, zone, arm):
 def graph_patch(model, zone):
     control = next(v for v in model["ZoneControl:Thermostat"].values()
                    if v["zone_or_zonelist_name"].casefold() == zone.casefold())
-    target = control["control_1_name"]
+    dual_names = [control[key.replace("_object_type", "_name")] for key, value in control.items()
+                  if key.endswith("_object_type") and value.casefold() == DUAL.casefold()]
+    if len(dual_names) != 1:
+        raise ValueError(f"Expected one dual setpoint for zone {zone}")
+    target = next(name for name in model[DUAL] if name.casefold() == dual_names[0].casefold())
     current = model[DUAL][target]
     options = []
     for field in (HEAT, COOL):

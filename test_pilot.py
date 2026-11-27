@@ -1,0 +1,104 @@
+"""Offline regression checks for billing, proposal selection, and error attribution."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from openai import OpenAI
+
+from kimi_client import BASE, MODEL, MeteredClient
+from pilot import evaluate_patch, report, run_case
+from simulation import COOL, DUAL, HEAT
+
+
+class BillingTests(unittest.TestCase):
+    def test_budget_retry_replay_and_provider_ids(self):
+        dispatched = []
+        def server(request):
+            if request.url.path.endswith("estimate-token-count"):
+                return httpx.Response(200, json={"data": {"total_tokens": 1000}})
+            dispatched.append(request.url.path)
+            if len(dispatched) == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"}, json={"error": {"message": "fixture"}})
+            return httpx.Response(200, headers={"x-request-id": "transport-fixture"},
+                json={"id": "completion-fixture", "object": "chat.completion", "created": 1, "model": MODEL,
+                      "choices": [{"index": 0, "finish_reason": "stop",
+                                   "message": {"role": "assistant", "content": "{}"}}],
+                      "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100,
+                                "prompt_tokens_details": {"cached_tokens": 200, "cache_write_tokens": 500}}})
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MOONSHOT_API_KEY="offline-fixture"):
+            api = MeteredClient(Path(tmp), 1.0)
+            api.client.close()
+            with OpenAI(api_key="fixture", base_url=BASE, max_retries=0,
+                        http_client=httpx.Client(transport=httpx.MockTransport(server))) as client:
+                api.client = client
+                messages = [{"role": "user", "content": "Offline check."}]
+                fresh = api.call("fixture", messages)
+                self.assertEqual(fresh["request_id"], "transport-fixture")
+                self.assertEqual(fresh["completion_id"], "completion-fixture")
+                self.assertAlmostEqual(fresh["cost_usd"], .00264)
+                self.assertFalse(fresh["replayed"])
+                self.assertTrue(api.call("fixture", messages)["replayed"])
+                api.budget = .043
+                with self.assertRaisesRegex(RuntimeError, "Budget cap"):
+                    api.call("replicate-2/fixture", messages)
+                self.assertEqual(len(dispatched), 2)
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.case = ("building", "fixture", "zone", HEAT, "broken")
+        self.gold = {"object": "zone DualSPSched", "field": HEAT, "schedule": "correct"}
+        self.clean = {DUAL: {"zone DualSPSched": {HEAT: "correct", COOL: "cool"}},
+                      "Schedule:Compact": {s: {"schedule_type_limits_name": "Temperature"}
+                                           for s in ("correct", "broken", "cool")}}
+        self.broken = {**self.clean, DUAL: {"zone DualSPSched": {HEAT: "broken", COOL: "cool"}}}
+
+    def test_infrastructure_error_is_not_a_model_failure(self):
+        def failed_simulator(*args):
+            raise RuntimeError("unavailable simulator")
+        with self.assertRaisesRegex(RuntimeError, "unavailable simulator"):
+            evaluate_patch(self.gold, self.broken, failed_simulator, {})
+
+    def test_better_first_edit_stops_further_calls_and_counts_cost_once(self):
+        class Api:
+            def call(api, label, messages, short_limit):
+                calls.append(label)
+                return {"finish_reason": "stop", "content": json.dumps(self.gold),
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 20}, "cost_usd": .0004,
+                        "model": MODEL, "elapsed_s": 1, "replayed": False}
+        calls = []
+        cached = set()
+        def traces(work, exe, weather, model, zone, month, start, on_lookup):
+            current = model[DUAL]["zone DualSPSched"][HEAT]
+            key = (current, start)
+            on_lookup(key in cached)
+            cached.add(key)
+            temp = 20 if current == "correct" else 24
+            return [[month, start+i//24, i%24+1, 0, 10, temp] for i in range(168)]
+        with (patch("pilot.load_case", return_value=(self.clean, self.broken, self.gold)),
+              patch("pilot.graph_patch", return_value=self.gold),
+              patch("pilot.model_context", return_value="offline evidence"),
+              patch("pilot.traces", side_effect=traces), tempfile.TemporaryDirectory() as tmp):
+            rows = run_case(self.case, None, None, None, Api(), replicate=2)
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(all(x.startswith("replicate-2/") for x in calls))
+            for row in (r for r in rows if r["method"].endswith("_selected")):
+                self.assertTrue(row["pass"])
+                self.assertEqual(row["proposals"], 1)
+                self.assertEqual(row["new_completions"], 1)
+                self.assertEqual(row["open_evaluations"], 1)
+                self.assertEqual(row["open_simulations_executed"], 0)
+                self.assertEqual(row["cost_usd"], .0004)
+            report(Path(tmp), rows, 1)
+            total = json.loads((Path(tmp)/"results.json").read_text())["experiment_totals"]
+            self.assertAlmostEqual(total["cost_usd"], 3*.0004)
+            self.assertEqual(total["proposals"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

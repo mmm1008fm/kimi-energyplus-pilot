@@ -3,15 +3,16 @@
 import argparse
 import json
 import subprocess
+from itertools import islice
 from pathlib import Path
 
 from methods import diagnostics, open_loss, ranked_schedule_edits
 from simulation import CASES, HEAT, WEATHER, fetch, load_case, patched, save, score, traces
 
 
-def search_one(case, work, exe, weather):
+def search_one(case, work, exe, weather, *, prepared=None, max_proposals=None):
     name, _, zone, injected_field, _ = case
-    clean, broken, _ = load_case(work, exe, case)
+    clean, broken, _ = prepared if prepared is not None else load_case(work, exe, case)
     month = 1 if injected_field == HEAT else 7
     def simulate(model, start):
         return traces(work, exe, weather, model, zone, month, start)
@@ -24,7 +25,8 @@ def search_one(case, work, exe, weather):
     best_patch = None
     history = []
     checkpoints = {}
-    for attempt, edit in enumerate(ranked_schedule_edits(broken, zone), 1):
+    candidates = islice(ranked_schedule_edits(broken, zone), max_proposals)
+    for attempt, edit in enumerate(candidates, 1):
         candidate = patched(broken, edit)
         try:
             loss = open_loss(visible(candidate), original)

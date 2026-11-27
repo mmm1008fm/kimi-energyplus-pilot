@@ -56,23 +56,34 @@ def fetch(work, folder, name, expected):
     return path
 
 
+class InvalidThermostatReference(RuntimeError):
+    """EnergyPlus rejected a candidate thermostat or setpoint configuration."""
+
+
 def invoke(exe, args, directory):
     run = subprocess.run([str(exe), *map(str, args)], cwd=directory, capture_output=True, timeout=600)
     if run.returncode:
         err = directory / "eplusout.err"
         detail = err.read_text(errors="replace") if err.exists() else ""
         detail = detail.strip() or run.stderr.decode(errors="replace") or run.stdout.decode(errors="replace")
-        raise RuntimeError(f"EnergyPlus failed: {detail[-3000:]}")
+        # Invalid dual setpoints are proposal failures. I/O, runtime, and unknown
+        # fatal errors must abort the experiment rather than penalize the model.
+        lines = detail.lower().splitlines()
+        is_thermostat_error = any(("severe" in line or "fatal" in line or "**   ~~~" in line)
+                                  and ("thermostat" in line or "setpoint" in line or "set point" in line)
+                                  for line in lines)
+        error = InvalidThermostatReference if "fatal" in detail.lower() and is_thermostat_error else RuntimeError
+        raise error(f"EnergyPlus failed: {detail[-3000:]}")
 
 
-def load_case(work, exe, case):
+def load_case(work, exe, case, *, source_name=None, target=None):
     name, digest, zone, field, wrong = case
-    source = fetch(work, "testfiles", f"RefBldg{name}New2004_Chicago.idf", digest)
+    source = fetch(work, "testfiles", source_name or f"RefBldg{name}New2004_Chicago.idf", digest)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         out = Path(tmp)
         invoke(exe, ["--convert-only", "-d", out, source], out)
         clean = json.loads((out / source.with_suffix(".epJSON").name).read_bytes())
-    target = zone + " DualSPSched"
+    target = target or zone + " DualSPSched"
     gold = clean[DUAL][target][field]
     if wrong == gold or wrong not in clean["Schedule:Compact"]:
         raise ValueError(f"Invalid fault specification for {name}")
@@ -96,7 +107,7 @@ def patched(model, action):
     return result
 
 
-def traces(work, exe, weather, model, zone, month, start):
+def traces(work, exe, weather, model, zone, month, start, on_lookup=None):
     doc = {k: v for k, v in model.items() if not k.startswith("Output:")}
     doc["RunPeriod"] = {"Trial": {"begin_month": month, "end_month": month,
         "begin_day_of_month": start, "end_day_of_month": start + 6,
@@ -108,13 +119,18 @@ def traces(work, exe, weather, model, zone, month, start):
     doc["Output:Meter"] = {"Meter": {"key_name": "Electricity:Facility", "reporting_frequency": "Hourly"}}
     doc["Output:Variable"] = {"Zone": {"key_value": zone, "variable_name": "Zone Mean Air Temperature", "reporting_frequency": "Hourly"}}
     data = json.dumps(doc, sort_keys=True, allow_nan=False).encode()
-    cache = work / "traces-v1" / (hashlib.sha256(data).hexdigest() + ".json")
+    weather_digest = hashlib.sha256(Path(weather).read_bytes()).digest()
+    cache = work / "traces-v2" / (hashlib.sha256(weather_digest + data).hexdigest() + ".json")
     if cache.exists():
+        if on_lookup:
+            on_lookup(True)
         return json.loads(cache.read_bytes())
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         out = Path(tmp)
         path = out / "model.epJSON"
         path.write_bytes(data)
+        if on_lookup:
+            on_lookup(False)
         invoke(exe, ["-w", weather, "-d", out, path], out)
         db = sqlite3.connect(out / "eplusout.sql")
         try:
