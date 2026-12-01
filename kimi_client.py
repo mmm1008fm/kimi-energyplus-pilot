@@ -12,7 +12,7 @@ from openai import OpenAI, RateLimitError, APIStatusError
 
 MODEL = "kimi-k3.1-pro"
 BASE = "https://api.moonshot.ai/v1"
-OUTPUT_LIMIT = 4000
+OUTPUT_LIMIT = 12000
 
 
 class MeteredClient:
@@ -76,11 +76,14 @@ class MeteredClient:
                 raise
         usage = answer.usage.model_dump()
         details = usage.get("prompt_tokens_details") or {}
+        completion_details = usage.get("completion_tokens_details") or {}
         cached = details.get("cached_tokens") or 0
+        reasoning_tokens = completion_details.get("reasoning_tokens")
         cost = ((usage["prompt_tokens"]-cached)*2 + cached*0.2 + usage["completion_tokens"]*10)/1e6
         record = {"request_id": getattr(answer, "_request_id", None), "completion_id": answer.id,
                   "created_unix": answer.created, "payload_sha256": payload_hash,
-                  "model": answer.model, "usage": usage, "dispatch_attempts": attempt + 1,
+                  "model": answer.model, "usage": usage, "reasoning_tokens": reasoning_tokens,
+                  "dispatch_attempts": attempt + 1,
                   "cost_usd": cost, "elapsed_s": round(time.monotonic()-started, 3),
                   "finish_reason": answer.choices[0].finish_reason,
                   "content": answer.choices[0].message.content or ""}

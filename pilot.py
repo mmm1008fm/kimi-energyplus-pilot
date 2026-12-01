@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,21 @@ ARMS = ("bm25", "graph_context", "full")
 POLICY_COUNTERS = ("proposals", "open_evaluations", "open_simulations_executed",
                    "hidden_evaluations", "hidden_simulations_executed", "new_completions",
                    "prompt_tokens", "completion_tokens", "cost_usd", "incremental_cost_usd")
+
+
+def parse_json_action(content, finish_reason):
+    """Parse a JSON repair dict from a completed model response."""
+    if finish_reason != "stop":
+        return None
+    text = (content or "").strip()
+    match = re.fullmatch(r"```[a-zA-Z0-9_-]*\s*\n(.*?)\n```", text, re.S)
+    if match:
+        text = match.group(1).strip()
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 def evaluate_patch(action, broken, simulate, references):
@@ -90,14 +106,7 @@ def run_case(case, work, exe, weather, api, arms=ARMS, replicate=1, *, prepared=
             if replicate != 1:
                 label = f"replicate-{replicate}/{label}"
             record = api.call(label, messages, (12000 if step == 1 else 16000) if arm != "full" else None)
-            content = record["content"].strip()
-            action = None
-            if content.startswith("```json") and content.endswith("```"):
-                content = content[7:-3].strip()
-            try:
-                action = json.loads(content) if record["finish_reason"] == "stop" else None
-            except json.JSONDecodeError:
-                pass
+            action = parse_json_action(record["content"], record["finish_reason"])
             counts.clear()
             if action is None:
                 result, public = {"pass": False, "error": "Invalid or incomplete JSON"}, {"invalid": "Invalid or incomplete JSON"}
@@ -123,6 +132,7 @@ def run_case(case, work, exe, weather, api, arms=ARMS, replicate=1, *, prepared=
                          "request_id": record.get("request_id"), "completion_id": record.get("completion_id"),
                          "created_unix": record.get("created_unix"), "payload_sha256": record.get("payload_sha256"),
                          "model": record["model"],
+                         "reasoning_tokens": record.get("reasoning_tokens"),
                          "cached_tokens": details.get("cached_tokens"), "cache_write_tokens": details.get("cache_write_tokens"),
                          "usage": usage, "finish_reason": record["finish_reason"],
                          "elapsed_s": record["elapsed_s"]})

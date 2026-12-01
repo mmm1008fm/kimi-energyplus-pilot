@@ -10,8 +10,8 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from kimi_client import BASE, MODEL, MeteredClient
-from pilot import evaluate_patch, report, run_case
+from kimi_client import BASE, MODEL, OUTPUT_LIMIT, MeteredClient
+from pilot import evaluate_patch, parse_json_action, report, run_case
 from simulation import COOL, DUAL, HEAT
 
 
@@ -29,6 +29,7 @@ class BillingTests(unittest.TestCase):
                       "choices": [{"index": 0, "finish_reason": "stop",
                                    "message": {"role": "assistant", "content": "{}"}}],
                       "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100,
+                                "completion_tokens_details": {"reasoning_tokens": 60},
                                 "prompt_tokens_details": {"cached_tokens": 200, "cache_write_tokens": 500}}})
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MOONSHOT_API_KEY="offline-fixture"):
             api = MeteredClient(Path(tmp), 1.0)
@@ -40,10 +41,11 @@ class BillingTests(unittest.TestCase):
                 fresh = api.call("fixture", messages)
                 self.assertEqual(fresh["request_id"], "transport-fixture")
                 self.assertEqual(fresh["completion_id"], "completion-fixture")
+                self.assertEqual(fresh["reasoning_tokens"], 60)
                 self.assertAlmostEqual(fresh["cost_usd"], .00264)
                 self.assertFalse(fresh["replayed"])
                 self.assertTrue(api.call("fixture", messages)["replayed"])
-                api.budget = .043
+                api.budget = fresh["cost_usd"] + OUTPUT_LIMIT * 10 / 1e6
                 with self.assertRaisesRegex(RuntimeError, "Budget cap"):
                     api.call("replicate-2/fixture", messages)
                 self.assertEqual(len(dispatched), 2)
@@ -98,6 +100,15 @@ class SelectionTests(unittest.TestCase):
             total = json.loads((Path(tmp)/"results.json").read_text())["experiment_totals"]
             self.assertAlmostEqual(total["cost_usd"], 3*.0004)
             self.assertEqual(total["proposals"], 3)
+
+    def test_parse_json_action_handles_fences_and_truncation(self):
+        expected = {"object": "zone DualSPSched", "field": HEAT, "schedule": "correct"}
+        raw = json.dumps(expected)
+        self.assertEqual(parse_json_action(raw, "stop"), expected)
+        self.assertEqual(parse_json_action(f"```json\n{raw}\n```", "stop"), expected)
+        self.assertEqual(parse_json_action(f"```\n{raw}\n```", "stop"), expected)
+        self.assertIsNone(parse_json_action(raw, "length"))
+        self.assertIsNone(parse_json_action("[]", "stop"))
 
 
 if __name__ == "__main__":

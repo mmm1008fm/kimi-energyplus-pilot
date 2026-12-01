@@ -1,0 +1,11 @@
+building,zones,thermostats,temp_schedules,known_zone_single_edits,unknown_zone_single_edits,coupled_two_fault_pairs,full_model_chars,graph_context_chars
+SmallOffice,6,5,7,12,60,1770,152853,3308
+FullServiceRestaurant,3,2,9,16,32,496,98659,3155
+MediumOffice,18,15,8,14,210,21945,265119,5537
+Warehouse,3,3,5,8,24,276,88784,2443
+QuickServiceRestaurant,3,2,9,16,32,496,97370,3148
+Stand-aloneRetail,5,5,3,4,20,190,117735,2743
+MidriseApartment,27,27,11,20,540,145530,553867,8139
+SmallHotel,67,63,10,18,1134,642411,1027256,14217
+PrimarySchool,25,25,13,24,600,179700,463871,10151
+LargeOffice,19,16,10,18,288,41328,325983,6115
