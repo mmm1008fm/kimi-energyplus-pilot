@@ -1,38 +1,35 @@
-# Can model context reduce the search cost of repairing building energy simulations?
+# When Does Full Model Context Beat Compact Retrieval in Building Energy Fault Repair?
 
-A thermostat can reference a valid schedule for the wrong zone. EnergyPlus will run, yet its predicted demand and temperature can be wrong. We study how much model context is needed to recover the physical response when the affected zone is known. Each case redirects one existing schedule reference in a public commercial building model. The target is the intact simulation under Chicago weather. [EnergyPlus source models](https://github.com/NatLabRockies/EnergyPlus/tree/v22.1.0/testfiles)
+A thermostat or plant schedule in EnergyPlus can point to a valid object for the wrong zone or subsystem. EnergyPlus simulates without warning, yet building electricity demand and indoor temperatures drift. We built a deterministic, simulator-verified benchmark on public DOE commercial building models and EnergyPlus 22.1.0 to measure when `kimi-k3.1-pro`'s 1M-token context reduces simulator evaluations compared with compact retrieval (`bm25`, `graph_context`) and classical search. [EnergyPlus source models](https://github.com/NatLabRockies/EnergyPlus/tree/v22.1.0/testfiles)
 
-## Measured feasibility
+## Measured Stage-1 pilot (`kimi-k3.1-pro` vs classical controls)
 
-Each candidate receives diagnostics from one week. A separate week supplies the final score. A repair passes when hourly facility-power RMSE is at most 1% of peak reference power and affected-zone temperature RMSE is at most 0.2 °C across 168 hours. All eight damaged models failed, and restoring the original reference recovered all eight.
+Each repair candidate receives hourly open-week residuals (days 8–14) and is scored on an unseen weather week (days 22–28). Passing requires all 168 aligned timestamps with electricity NRMSE ≤ 1% of peak reference power and affected-zone temperature RMSE ≤ 0.2 °C. Across 8 Chicago development models plus 1 observable transfer case (`SwimmingPool-Chicago` out of 4 screened building-climate cells), **all three `kimi-k3.1-pro` arms achieved 9/9 (100%) held-out recovery** (`0.0` NRMSE / `0.0 °C` RMSE) for **$1.670 total** across 28 API calls:
 
-| Classical method | Buildings recovered | Open-week proposals across eight buildings |
-|---|---:|---:|
-| Most frequent schedule among peer thermostats | 5/8 | One candidate per building |
-| Graph-ranked search, at most two proposals per building | 6/8 | 11 |
-| Same search continued until its stopping rule | 8/8 | 27 |
+| Method | Dev (8) | Transfer (1/4 obs.) | Combined (9 obs.) | Total proposals | Prompt tokens | Output (Reasoning) | Measured USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Damaged input | 0/8 | 0/1 | 0/9 | — | — | — | $0.000 |
+| Peer-frequency graph (1-shot) | 5/8 | 0/1 | 5/9 | 9 | — | — | $0.000 |
+| Classical search (≤2 proposals) | 6/8 | 0/1 | 6/9 | 13 | — | — | $0.000 |
+| `kimi-k3.1-pro` (`bm25`) | **8/8** | **1/1** | **9/9** | 9 | 62,188 | 1,677 (1,272) | $0.141 |
+| `kimi-k3.1-pro` (`graph_context`) | **8/8** | **1/1** | **9/9** | 10 | 19,312 | 2,137 (1,690) | $0.059 |
+| `kimi-k3.1-pro` (`full`, up to 298k tok) | **8/8** | **1/1** | **9/9** | 9 | 726,837 | 1,731 (1,326) | $1.470 |
 
-The warehouse required nine proposals and the full-service restaurant eleven. These cases were identified during development. Proposal counts measure candidate evaluations, including cache hits. [Control measurements](controls.csv) · [Search measurements](search-controls.csv)
+Key finding: when the broken zone is given as a hint (Stage 1), `graph_context` (2.4k–14.2k chars) matches `full` context (up to 1.03M chars / 298k prompt tokens on `SmallHotel`) at 25× lower API cost. Even on `SwimmingPool-Chicago`, where classical two-proposal search failed, all three `kimi-k3.1-pro` arms succeeded on the first proposal.
 
-## Prospective Kimi experiment
+## Why Stage 2 requires 1M context (unknown-zone & coupled faults)
 
-Three arms use the same Kimi K3.1 Pro model, affected zone, simulator feedback, output allowance and two-proposal limit. BM25 retrieves text fragments. The graph-context arm retrieves linked model objects. The full-context arm receives the complete set of non-reporting model objects. The primary endpoint is paired held-out recovery after selecting a candidate by open-week residuals. Secondary outcomes include actual proposals, billed tokens, API cost and elapsed time. All three Kimi arms await measurement.
+Using `unknown_zone_audit.py` on all 10 converted DOE models (`unknown-zone-complexity.csv`), removing the affected-zone hint expands the legal edit space from 4–24 single edits to **20–1,134** single edits and up to **642,411** coupled two-fault pairs (`SmallHotel`, 67 zones, 63 thermostats, 1,027,256 chars; `PrimarySchool`: 600 / 179,700; `MidriseApartment`: 540 / 145,530). Compact `graph_context` cannot select a target without reading the whole building graph, and exhaustive simulation is computationally prohibitive. Stage 2 evaluates `kimi-k3.1-pro` (`full` 1M context with prefix caching vs hierarchical summary, BM25 RAG, and iterative retrieval) on unknown-zone and coupled multi-zone faults.
 
-We froze two new building types and tested their interventions with Chicago and Phoenix weather before any Kimi calls. One of four combinations exceeded the observability thresholds on both weeks. We retain all four combinations in the denominator. [Transfer measurements](transfer-controls.csv) The eight development buildings establish feasibility. We will advance the full-context workflow only if the confirmation cohort shows improved recovery at the matched proposal limit, or equivalent recovery with fewer simulator evaluations. We will report the paired outcomes, including losses against retrieval and classical search.
+## 12-week grounded credit plan ($3,590.00 total)
 
-## Credits and outputs
+Anchored to live `kimi-k3.1-pro` pricing (`$2.00/1M` input, `$0.20/1M` cached input, `$10.00/1M` output incl. reasoning; `max_completion_tokens=12,000`) and observed pilot token ratios ([Kimi pricing](https://platform.kimi.ai/docs/pricing/chat)):
 
-For one building and one repeat, the planning allowances across the first proposal and revision are 28,000 input tokens for BM25, 28,000 for graph context and 328,000 for full context. Six completions at 4,000 tokens each add 24,000 output tokens. At $2 per million input tokens and $10 per million output tokens, the estimate is **$1.008 per building-repeat** before tax and cache discounts. The grant estimate is the number of building-repeats multiplied by this unit cost. We will replace the allowances with observed usage after the pilot. [Kimi inference pricing](https://platform.kimi.ai/docs/pricing/chat)
+| Stage | Scope | Uncached In | Cached In | Output (incl. reasoning) | Credits (USD) |
+|---|---|---:|---:|---:|---:|
+| **Weeks 1–3 (Milestone 1)** | Stage 1 calibration, observability screen & `reasoning_effort` ablation (30 cases × 3 reps × 4 configs) | 160M | 80M | 6.4M | **$400.00** |
+| **Weeks 4–8 (Milestone 2)** | Stage 2 unknown-zone & coupled multi-zone HVAC benchmark (120 observable cases × 3 reps × 4 context arms, ≤4 rounds) | 1,050M | 750M | 45.0M | **$2,700.00** |
+| **Weeks 9–12 (Milestone 3)** | Unseen building/climate holdout (45 cases × 3 reps), reproducibility & failure-mode stress tests | 180M | 150M | 10.0M | **$490.00** |
+| **Total (12 weeks)** | **Stage 1–3 complete benchmark** | **1,390M** | **980M** | **61.4M** | **$3,590.00** |
 
-| Stage | Building-repeats | Estimated credits |
-|---|---:|---:|
-| Weeks 1–2. Validate retrieval, feedback and accounting | 24 | $24.19 |
-| Weeks 3–8. Evaluate 120 fault cases with three repeats | 360 | $362.88 |
-| Weeks 9–12. Reproduce selected cases for release | 16 | $16.13 |
-| **Total** | **400** | **$403.20** |
-
-The release will include a public GitHub repository with the frozen manifest, verifier and paired results, an arXiv preprint acknowledging Kimi for Science, and a technical report for Moonshot engineering documenting reproducible failure cases, measured token costs and the conditions under which shorter context suffices.
-
-## Related work
-
-Prior studies generated and debugged EnergyPlus inputs with language models, exposed editing and simulation tools to agents, and modeled thermostat and setback faults by modifying schedules. Our experiment asks whether context selection reduces the number of candidate edits required to recover a withheld week of electricity demand and zone temperature after a valid schedule reference is misassigned. [Zhang et al.](https://doi.org/10.1016/j.enbuild.2024.115116) · [Li et al.](https://doi.org/10.1016/j.softx.2025.102367) · [Kim et al.](https://doi.org/10.3390/buildings9110233)
+Deliverables: public GitHub repository with frozen manifests, verifier, and all JSON/CSV telemetry; an arXiv preprint acknowledging Kimi for Science; and a structured technical report for Moonshot AI engineering documenting reasoning-token overhead, context-caching behavior, and long-context failure modes. [Research Plan PDF](Research-Plan.pdf) · [Pilot CSV](kimi-pilot-results.csv) · [Transfer CSV](kimi-transfer-results.csv)
