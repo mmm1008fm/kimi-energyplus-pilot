@@ -140,14 +140,14 @@ FULL_ANON_CLASSES = (
     ("BLDG", ("Building",)),
     ("SCH", ("Schedule:Compact",)),
     ("CONSTR", ("Construction",)),
-    ("MAT", ("Material", "Material:NoMass")),
+    ("MAT", ("Material", "Material:NoMass", "Material:AirGap")),
 )
 
 
 def apply_name_map(model, orig_to_anon, class_names=None):
     """Apply an original-to-pseudonym mapping across all string values and target class keys."""
     if class_names is None:
-        class_names = ("Building", "Schedule:Compact", "Construction", "Material", "Material:NoMass")
+        class_names = ("Building", "Schedule:Compact", "Construction", "Material", "Material:NoMass", "Material:AirGap")
     casefold_map = {orig.casefold(): anon for orig, anon in orig_to_anon.items()}
 
     def rewrite(node):
@@ -166,7 +166,7 @@ def apply_name_map(model, orig_to_anon, class_names=None):
     return out
 
 
-def anonymize_model_full(model):
+def anonymize_model_full(model, opaque_ids=False):
     """SHA-256-pseudonymize Building, Schedule:Compact, Construction, and Material names while keeping physics."""
     orig_to_anon = {}
     all_classes = []
@@ -175,13 +175,20 @@ def anonymize_model_full(model):
         for cls in classes:
             all_classes.append(cls)
             for name, fields in model.get(cls, {}).items():
-                items.append((cls, name, fields))
-        ranked = sorted(
-            items,
-            key=lambda it: (hashlib.sha256(json.dumps(it[2], sort_keys=True).encode()).hexdigest(), it[0], it[1]),
-        )
-        for idx, (_, name, _) in enumerate(ranked, 1):
-            orig_to_anon[name] = f"{prefix}_{idx:02d}"
+                digest = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+                items.append((digest, cls, name, fields))
+        ranked = sorted(items, key=lambda it: (it[0], it[1], it[2]))
+        used = set()
+        for idx, (digest, _, name, _) in enumerate(ranked, 1):
+            if opaque_ids:
+                tag = hashlib.sha256(f"{digest}:{name}".encode()).hexdigest()[:6].upper()
+                while f"{prefix}_{tag}" in used:
+                    tag = hashlib.sha256(tag.encode()).hexdigest()[:6].upper()
+                token = f"{prefix}_{tag}"
+                used.add(token)
+                orig_to_anon[name] = token
+            else:
+                orig_to_anon[name] = f"{prefix}_{idx:02d}"
     anon_to_orig = {anon: orig for orig, anon in orig_to_anon.items()}
     return apply_name_map(model, orig_to_anon, all_classes), orig_to_anon, anon_to_orig
 

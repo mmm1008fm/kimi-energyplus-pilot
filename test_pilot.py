@@ -376,6 +376,35 @@ class Stage2DAndVerifierTests(unittest.TestCase):
         self.assertEqual(parse_general_edits(json.dumps(edit[0]), "stop"), edit)
         self.assertIsNone(parse_general_edits(json.dumps(edit), "length"))
 
+    def test_max_conditioned_zone_rmse_resolves_zonelist_zones_key(self):
+        model = {
+            "ZoneList": {"CoreZones": {"zones": [{"zone_name": "Z1"}, {"zone_name": "Z2"}]}},
+            "ZoneControl:Thermostat": {"Ctrl": {"zone_or_zonelist_name": "CoreZones"}},
+        }
+        ref_all = {"zones": {"Z1": [21.0] * 168, "Z2": [21.5] * 168, "PLENUM": [14.0] * 168}}
+        obs_all = {"zones": {"Z1": [21.05] * 168, "Z2": [21.65] * 168, "PLENUM": [29.0] * 168}}
+        zmax, _, worst = max_conditioned_zone_rmse(ref_all, obs_all, model)
+        self.assertAlmostEqual(zmax, 0.15, places=5)
+        self.assertEqual(worst, "Z2")
+
+    def test_anonymize_model_full_airgap_and_opaque_ids(self):
+        model = {
+            "Building": {"SecretDOEBuilding": {"north_axis": 0}},
+            "Material:AirGap": {"F04_WallAirSpace": {"thermal_resistance": 0.15}},
+            "Construction": {"Wall_Asm": {"outside_layer": "F04_WallAirSpace"}},
+            "Schedule:Compact": {
+                "SchedA": {"schedule_type_limits_name": "Temperature"},
+                "SchedB": {"schedule_type_limits_name": "Temperature"},
+            },
+        }
+        anon, o2a, _ = anonymize_model_full(model, opaque_ids=True)
+        dumped = json.dumps(anon)
+        for leak in ("SecretDOEBuilding", "F04_WallAirSpace", "Wall_Asm", "SchedA", "SchedB"):
+            self.assertNotIn(leak, dumped)
+        self.assertTrue(o2a["F04_WallAirSpace"].startswith("MAT_"))
+        self.assertEqual(len(o2a["SchedA"]), len("SCH_") + 6)
+        self.assertNotEqual(o2a["SchedA"], o2a["SchedB"])
+
 
 if __name__ == "__main__":
     unittest.main()

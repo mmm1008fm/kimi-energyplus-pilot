@@ -7,10 +7,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from coupled_pilot import COUPLED_CASES, run_coupled_case
+from coupled_pilot import COUPLED_CASES, prepare_coupled, run_coupled_case
 from crossover_pilot import CROSSOVER_CASES, run_crossover_case
 from kimi_client import MeteredClient
-from simulation import WEATHER, fetch
+from simulation import WEATHER, fetch, max_conditioned_zone_rmse, patched_any, traces_all_zones
 
 
 def main():
@@ -30,6 +30,8 @@ def main():
     weather = fetch(work, "weather", WEATHER, "c48d6ffdc7f64ebd7a1293515ffd6154c6a6dd68")
     all_rows = []
     spec = COUPLED_CASES[0]  # LargeOffice coupled 2-fault (7k hierarchical_summary)
+    lo_clean, lo_broken, _ = prepare_coupled(work, exe, spec)
+    lo_ref_all = traces_all_zones(work, exe, weather, lo_clean, spec[2], 22)
     for effort in ("low", "high", "max"):
         rows = run_coupled_case(
             spec, work, exe, weather, api,
@@ -38,6 +40,11 @@ def main():
         for r in rows:
             if "usage" in r or r["method"] == "hierarchical_summary_selected":
                 r["arm"] = "hierarchical_summary"
+                if r.get("action") and r.get("max_zone_rmse_c") is None:
+                    cand = patched_any(lo_broken, r["action"])
+                    cand_all = traces_all_zones(work, exe, weather, cand, spec[2], 22)
+                    zmax, _, _ = max_conditioned_zone_rmse(lo_ref_all, cand_all, lo_clean)
+                    r["max_zone_rmse_c"] = zmax
                 all_rows.append(r)
         print(f"LargeOffice hierarchical_summary effort={effort} complete", flush=True)
 

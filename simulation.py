@@ -519,7 +519,7 @@ def traces_all_zones(work, exe, weather, model, month, start, on_lookup=None):
 
 def max_conditioned_zone_rmse(ref_all, obs_all, model):
     """Return (max_rmse_c, mean_rmse_c, worst_zone) across zones with ZoneControl:Thermostat."""
-    zlists = {k.casefold(): v.get("zone_names", []) for k, v in model.get("ZoneList", {}).items()}
+    zlists = {k.casefold(): v.get("zones", v.get("zone_names", [])) for k, v in model.get("ZoneList", {}).items()}
     cond = set()
     for ctrl in model.get("ZoneControl:Thermostat", {}).values():
         target = ctrl.get("zone_or_zonelist_name", "")
