@@ -1,26 +1,29 @@
-# When Does Native Context Beat Compact Retrieval in Whole-Building Energy Fault Repair?
+# When Does Native Long-Context Reasoning Beat Compact Retrieval in Building Energy Fault Repair?
 
-A thermostat or loop schedule in EnergyPlus can point to a valid object for the wrong zone or subsystem. EnergyPlus simulates without error, yet electricity, natural gas, and zone temperatures drift silently. We built a deterministic, simulator-verified benchmark on DOE Commercial Reference Buildings (EnergyPlus 22.1.0) to measure when `kimi-k3.1-pro`'s native long context reduces simulator evaluations against compact retrieval (`bm25`, `graph_context`), geometry-stripped whole-building context (`nogeom_hvac`), and classical search. [EnergyPlus source models](https://github.com/NatLabRockies/EnergyPlus/tree/v22.1.0/testfiles)
+A thermostat or plant/loop controller in EnergyPlus can point to a valid schedule for the wrong zone or subsystem. EnergyPlus simulates without error, yet electricity demand, natural gas use, and indoor temperatures diverge silently. Using DOE Commercial Reference Buildings (EnergyPlus 22.1.0), we benchmark when `kimi-k3.1-pro` (1M context) outperforms chunked RAG (`bm25`), local `graph_context`, `hierarchical_summary`, `nogeom_hvac`, and classical search. [EnergyPlus source models](https://github.com/NatLabRockies/EnergyPlus/tree/v22.1.0/testfiles)
 
-## Live empirical telemetry across 54 `kimi-k3.1-pro` calls ($4.398 actual spend)
+## Live empirical telemetry across 78 `kimi-k3.1-pro` calls ($7.734 actual spend)
 
-- **Stage 1 + Transfer (11 observable cases: all 10/10 Chicago DOE buildings + `SwimmingPool-Chicago` out of 4 screened transfer cells):** All three Kimi arms achieved **11/11 (100%)** held-out recovery (`0.0` NRMSE / `0.0 °C` RMSE) vs **7/11** for 1-shot graph heuristics and **8/11** for two-proposal classical search (`15` proposals; `28` proposals to clear all 10 dev buildings). Total Stage-1 spend: **$2.185** (`bm25`: $0.172 / 11 proposals; `graph_context`: $0.073 / 12 proposals; `full`: $1.940 / 11 proposals, up to 298,291 prompt tokens on `SmallHotel`).
-- **Stage 2 Blind-Physics Pilot (`hard_pilot.py`, 6 cases = 4 `anonymized_known_zone` + 2 `unknown_zone_multi_utility`, $2.213 across 20 calls):** Schedules anonymized via SHA-256 (`TEMP_SCH_01..NN`), weekday/weekend split residuals on `Electricity:Facility` + `NaturalGas:Facility`, zone withheld in 2B, static model ordered first for prefix caching:
-  - `bm25`: **6/6** (6 proposals, 43,929 prompt / 1,685 output / 1,420 reasoning, **$0.105**)
-  - `nogeom_hvac`: **6/6** (7 proposals, 428,853 prompt / 25,872 cached / 3,440 output / 3,134 reasoning, **$0.846**)
-  - `full`: **6/6** (7 proposals, 664,339 prompt / 53,968 cached / 3,153 output / 2,847 reasoning, **$1.263**)
+- **Stage 1 + Transfer (11 distinct observable cases: 10/10 Chicago DOE models + 1/4 observable `SwimmingPool-Chicago`):** All three Kimi arms achieved **11/11 (100%)** (`bm25`: $0.172; `graph_context`: $0.073; `full`: $1.940; total **$2.185**) vs **7/11** for 1-shot graph heuristics and **8/11** for two-proposal search (`15` proposals; `28` proposals to clear all 10 dev models).
+- **Stage 2A/2B (`hard_pilot.py`, 6 anonymized/unknown-zone cases, `$2.213`):** All three arms scored **6/6 (100%)** (`bm25`: $0.105, `nogeom_hvac`: $0.846, `full`: $1.263), while `$0` `classical_search_r3` cleared **4/4** known-zone 2A cases in 1 proposal. Multi-turn >25k-token prompts triggered **96.75%–96.93%** Round-2 prefix caching on `FullServiceRestaurant` (`$0.024` / `$0.021`).
+- **Stage 2C Coupled 2-Fault Plant/Loop Pilot (`coupled_pilot.py`, 4 large 19–55-zone models up to 872k chars, `$3.271`):** Corrupted two `SetpointManager:Scheduled` objects sharing a unique loop (`0` peers, anonymized schedules, no object hint) where fair `bm25` captures `0/10`–`0/18` temperature schedules:
+  - `classical_search_r3`: **0/4 (0%)** in 12 proposals ($0.000)
+  - `bm25` (fair 24k RAG): **2/4 (50%)** in 9 proposals, burning **64,279 output (63,741 reasoning) tokens** ($0.762; failed `PrimarySchool` with 12k truncation and `Hospital`)
+  - `hierarchical_summary`: **4/4 (100%)** in 4 proposals ($0.125 — **6.1x cheaper than failing `bm25`**)
+  - `nogeom_hvac`: **4/4 (100%)** in 4 proposals ($0.949)
+  - `full` (up to 255k tokens): **4/4 (100%)** in 4 proposals ($1.435)
+- **Effort Calibration (`effort_calibration.py`, `$0.065`):** On `LargeOffice` (`hierarchical_summary`), `low`, `high`, and `max` all passed Round 1 (`183` / `120` reas. in 8.6s; `352` / `289` reas. in 14.4s; `1,800` / `1,711` reas. in 79.7s).
 
-Three critical insights from live data guide Stage 2: (1) Static-prefix ordering + multi-turn history raised round-2 cache hits from `0.14%` (Stage 1) to **96.75% (`nogeom_hvac_2`)** and **96.93% (`full_2`)** on `FullServiceRestaurant` (`unknown_zone_multi_utility`), where round-2 diagnosis used `1,667` / `1,282` reasoning tokens for just `$0.024` / `$0.021`. (2) `nogeom_hvac` matched `full` at **33% lower cost** (`$0.846` vs `$1.263`). (3) `bm25` still cleared 2–3-thermostat unknown-zone buildings; full Stage 2 tests **15–67-zone unknown-zone & coupled 2-fault cases** (up to 63 thermostats and 637,875 valid 2-fault pairs in `SmallHotel`), committing to report negative results honestly if `nogeom_hvac` or compact retrieval suffices.
+## Grounded 12-week bottom-up credit budget ($995.64 total)
 
-## Grounded 12-week bottom-up credit budget ($757.00 total)
+Anchored to Stage-2C telemetry (320k R1 tokens summed across 4 arms; up to 255k `full`, 153k `nogeom_hvac`, 16k `hierarchical_summary`, 8k `bm25`), conservative **75%** R2–R3 prefix caching, **1,500–2,000** output tokens/call (reflecting measured `max` effort `1,800` and coupled multi-round tails), explicit M3 stress-test calls, and a **+20% cache-TTL/tail contingency** at `kimi-k3.1-pro` rates (`$2.00/1M` uncached, `$0.20/1M` cached, `$10.00/1M` output):
 
-Computed strictly bottom-up from measured token sizes across the 16 DOE models (mean large-building cohort `~210k` full, `~130k` `nogeom_hvac`, `~35k` hierarchical, `~8k` BM25 = `383k` round-1 prompt tokens across 4 arms), observed **95%+** multi-turn cache hits, and `750–900` output tokens/call at `kimi-k3.1-pro` rates (`$2.00/1M` uncached, `$0.20/1M` cached, `$10.00/1M` output):
-
-| Milestone | Scope & Bottom-Up Formula | Calls | Uncached In | Cached In | Output | Credits |
+| Milestone | Bottom-Up Scope | Calls | Uncached In | Cached In | Output | Credits |
 |---|---|---:|---:|---:|---:|---:|
-| **M1 (W1–3)** | 30 cases × 3 reps × 3 efforts (`low`/`high`/`max`) × 2 arms (`nogeom`, `full`), 2 rounds | 1,080 | 96.0M ($192.00) | 87.0M ($17.40) | 0.81M ($8.10) | **$217.50** |
-| **M2 (W4–8)** | 120 obs. unknown-zone/coupled cases (16 DOE × 3 climates) × 3 reps × 4 arms, avg 3 rounds | 4,320 | 150.5M ($301.00) | 260.0M ($52.00) | 3.90M ($39.00) | **$392.00** |
-| **M3 (W9–12)** | 45 unseen building/climate holdouts × 3 reps × 4 arms, avg 3 rounds | 1,620 | 56.5M ($113.00) | 97.5M ($19.50) | 1.50M ($15.00) | **$147.50** |
-| **Total** | **12-week Stage 1–3 benchmark (753.7M tokens)** | **7,020** | **303.0M ($606.00)** | **444.5M ($88.90)** | **6.21M ($62.10)** | **$757.00** |
+| **M1 (W1–3)** | 30 cases x 3 reps x 3 efforts x 2 arms (`nogeom`+`full`), 1.5 avg rounds | 810 | 92.0M ($184.00) | 30.5M ($6.10) | 1.22M ($12.20) | **$202.30** |
+| **M2 (W4–8)** | 120 coupled/unknown-obj. cases x 3 reps x 4 arms, 2.5 avg rounds | 3,600 | 161.0M ($322.00) | 130.0M ($26.00) | 7.20M ($72.00) | **$420.00** |
+| **M3 (W9–12)** | 45 holdouts x 3 reps x 4 arms (1,350) + 150 repro/stress calls | 1,500 | 83.0M ($166.00) | 57.0M ($11.40) | 3.00M ($30.00) | **$207.40** |
+| **Contingency** | +20% buffer for slow-simulation cache-TTL misses & 12k tails | — | — | — | — | **$165.94** |
+| **Total** | **5,910 calls (564.92M tokens + contingency; Tranche 1: $240)** | **5,910** | **336.0M ($672.00)** | **217.5M ($43.50)** | **11.42M ($114.20)** | **$995.64** |
 
-Deliverables: MIT-licensed public repository with complete multi-turn diagnostic trajectories and JSON/CSV logs (`kimi-pilot-results.csv`, `kimi-transfer-calls.csv`, `kimi-stage2-pilot-results.csv`), an arXiv preprint acknowledging *Kimi for Science*, and a structured taxonomy of building-physics failure modes across reasoning-effort and context regimes. [Research Plan PDF](Research-Plan.pdf)
+Deliverables: MIT-licensed anti-memorization benchmark mapping the exact Pareto frontier across `bm25`, `hierarchical_summary`, `nogeom_hvac`, and lossless `full` context for unlisted HVAC classes; verified multi-turn trajectory corpus; and an arXiv preprint acknowledging *Kimi for Science*. [Research Plan PDF](Research-Plan.pdf)

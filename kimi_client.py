@@ -13,6 +13,7 @@ from openai import OpenAI, RateLimitError, APIStatusError
 MODEL = "kimi-k3.1-pro"
 BASE = "https://api.moonshot.ai/v1"
 OUTPUT_LIMIT = 12000
+VALID_EFFORTS = ("none", "minimal", "low", "high", "max")
 
 
 class MeteredClient:
@@ -26,12 +27,14 @@ class MeteredClient:
         if not key:
             raise RuntimeError("Set MOONSHOT_API_KEY or save it with the Windows launcher")
         self.client = OpenAI(api_key=key, base_url=BASE,
-                             max_retries=0, timeout=300)
+                             max_retries=0, timeout=600)
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, cost REAL, record TEXT)")
 
-    def call(self, label, messages, short_limit=None):
-        payload = {"model": MODEL, "messages": messages, "reasoning_effort": "high",
+    def call(self, label, messages, short_limit=None, reasoning_effort="high"):
+        if reasoning_effort not in VALID_EFFORTS:
+            raise ValueError(f"Invalid reasoning_effort: {reasoning_effort}")
+        payload = {"model": MODEL, "messages": messages, "reasoning_effort": reasoning_effort,
                    "max_completion_tokens": OUTPUT_LIMIT}
         payload_hash = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         key = hashlib.sha256(json.dumps([label, payload], sort_keys=True).encode()).hexdigest()
@@ -82,7 +85,8 @@ class MeteredClient:
         cost = ((usage["prompt_tokens"]-cached)*2 + cached*0.2 + usage["completion_tokens"]*10)/1e6
         record = {"request_id": getattr(answer, "_request_id", None), "completion_id": answer.id,
                   "created_unix": answer.created, "payload_sha256": payload_hash,
-                  "model": answer.model, "usage": usage, "reasoning_tokens": reasoning_tokens,
+                  "model": answer.model, "reasoning_effort": reasoning_effort,
+                  "usage": usage, "reasoning_tokens": reasoning_tokens,
                   "dispatch_attempts": attempt + 1,
                   "cost_usd": cost, "elapsed_s": round(time.monotonic()-started, 3),
                   "finish_reason": answer.choices[0].finish_reason,

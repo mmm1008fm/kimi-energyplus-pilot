@@ -17,6 +17,8 @@ WEATHER = "USA_IL_Chicago-OHare.Intl.AP.725300_TMY3.epw"
 DUAL = "ThermostatSetpoint:DualSetpoint"
 HEAT = "heating_setpoint_temperature_schedule_name"
 COOL = "cooling_setpoint_temperature_schedule_name"
+SPM = "SetpointManager:Scheduled"
+SPM_FIELD = "schedule_name"
 AMBIENT = "SWHSys1 Water Heater Ambient Temperature Schedule Name"
 # Each fault redirects one existing thermostat edge to an existing temperature schedule.
 CASES = [
@@ -130,6 +132,36 @@ def patched_multi(model, edits):
             raise ValueError("Duplicate (object, field) slot in multi-edit patch")
         seen_slots.add(slot)
         result[DUAL][obj][field] = schedule
+    return result
+
+
+def patched_any(model, edits):
+    """Apply 1 or 2 validated DualSetpoint or SetpointManager:Scheduled edits."""
+    if isinstance(edits, dict):
+        edits = [edits]
+    if not isinstance(edits, list) or not (1 <= len(edits) <= 2):
+        raise ValueError("Expected 1 or 2 edit dicts")
+    seen_slots = set()
+    result = copy.deepcopy(model)
+    for action in edits:
+        if not isinstance(action, dict) or set(action) != {"object", "field", "schedule"}:
+            raise ValueError("Expected exactly object, field and schedule")
+        if not all(isinstance(v, str) for v in action.values()):
+            raise ValueError("Patch values must be strings")
+        obj, field, schedule = (action[k] for k in ("object", "field", "schedule"))
+        if result["Schedule:Compact"].get(schedule, {}).get("schedule_type_limits_name", "").lower() != "temperature":
+            raise ValueError("Expected an existing temperature schedule")
+        if obj in result.get(DUAL, {}) and field in (HEAT, COOL):
+            obj_type = DUAL
+        elif obj in result.get(SPM, {}) and field == SPM_FIELD:
+            obj_type = SPM
+        else:
+            raise ValueError(f"Unknown object or field: {obj}.{field}")
+        slot = (obj_type, obj, field)
+        if slot in seen_slots:
+            raise ValueError("Duplicate (object, field) slot in multi-edit patch")
+        seen_slots.add(slot)
+        result[obj_type][obj][field] = schedule
     return result
 
 
@@ -256,6 +288,7 @@ def traces_multi(work, exe, weather, model, zone, month, start, on_lookup=None):
         finally:
             db.close()
     series = {}
+    seen_gas = set()
     for m, day, hour, minute, variable, value in rows:
         stamp = (m, day, hour, minute)
         point = series.setdefault(stamp, {"G": 0.0})
@@ -266,8 +299,11 @@ def traces_multi(work, exe, weather, model, zone, month, start, on_lookup=None):
             key, val = "G", value / 3600
         else:
             key, val = "C", value
-        if (key != "G" and key in point) or not math.isfinite(val):
+        is_dup = (stamp in seen_gas) if key == "G" else (key in point)
+        if is_dup or not math.isfinite(val):
             raise ValueError("Duplicate or non-finite measurement")
+        if key == "G":
+            seen_gas.add(stamp)
         point[key] = val
     expected_keys = 3 if zone is not None else 2
     if len(series) != 168 or any(len(v) != expected_keys for v in series.values()):
@@ -280,7 +316,7 @@ def traces_multi(work, exe, weather, model, zone, month, start, on_lookup=None):
     return result
 
 
-def score_multi(reference, observed, include_zone=True):
+def score_multi(reference, observed, include_zone=True, true_zone_rmse_c=None):
     if len(reference) != 168 or [r[:4] for r in reference] != [r[:4] for r in observed]:
         raise ValueError("Incompatible weather-period timestamps")
     def rmse(col):
@@ -294,5 +330,8 @@ def score_multi(reference, observed, include_zone=True):
         temp = rmse(6)
         out["zone_rmse_c"] = temp
         passed = passed and temp <= 0.2
+    elif true_zone_rmse_c is not None:
+        out["true_zone_rmse_c"] = true_zone_rmse_c
+        passed = passed and true_zone_rmse_c <= 0.2
     out["pass"] = passed
     return out

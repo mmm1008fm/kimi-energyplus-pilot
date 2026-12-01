@@ -6,7 +6,7 @@ import json
 import math
 import re
 from collections import Counter
-from simulation import COOL, DUAL, HEAT
+from simulation import COOL, DUAL, HEAT, SPM
 
 SYSTEM = """Repair one incorrect thermal schedule reference in an EnergyPlus model.
 Return one JSON object with exactly three string keys: object, field, schedule.
@@ -22,6 +22,18 @@ GEOMETRY_TYPES = frozenset({
     "Shading:Site:Detailed",
     "InternalMass",
 })
+
+HIERARCHICAL_TYPES = (
+    "Zone",
+    "ZoneControl:Thermostat",
+    DUAL,
+    SPM,
+    "AirLoopHVAC",
+    "PlantLoop",
+    "Boiler:HotWater",
+    "Chiller:Electric:EIR",
+    "WaterHeater:Mixed",
+)
 
 
 def words(text):
@@ -41,6 +53,17 @@ def model_context(model, zone, arm):
         records.extend(
             ("Schedule:Compact", name, fields)
             for name, fields in sorted(model["Schedule:Compact"].items())
+            if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
+        )
+    elif arm == "hierarchical_summary":
+        records = [
+            (kind, name, fields)
+            for kind in HIERARCHICAL_TYPES
+            for name, fields in sorted(model.get(kind, {}).items())
+        ]
+        records.extend(
+            ("Schedule:Compact", name, fields)
+            for name, fields in sorted(model.get("Schedule:Compact", {}).items())
             if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
         )
     elif arm == "nogeom_hvac":
@@ -67,7 +90,7 @@ def model_context(model, zone, arm):
     counts = [Counter(words(chunk)) for chunk in chunks]
     lengths = [sum(c.values()) for c in counts]
     avg = sum(lengths) / len(lengths)
-    query_seed = (zone + " ") if zone else ""
+    query_seed = (zone + " ") if zone else "SetpointManager Scheduled AirLoopHVAC PlantLoop Boiler Chiller WaterHeater "
     query = sorted(set(words(query_seed + "ZoneControl ThermostatSetpoint DualSetpoint Schedule Compact "
                              "heating cooling setpoint temperature schedule name")))
     idf = {w: math.log(1 + (len(chunks) - df + 0.5) / (df + 0.5))
@@ -83,19 +106,8 @@ def model_context(model, zone, arm):
     return "\n".join(result)
 
 
-def anonymize_schedules(model):
-    """Replace temperature Schedule:Compact names with content-hashed opaque IDs."""
-    temp_items = [
-        (name, fields)
-        for name, fields in model.get("Schedule:Compact", {}).items()
-        if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
-    ]
-    ranked = sorted(
-        temp_items,
-        key=lambda item: (hashlib.sha256(json.dumps(item[1], sort_keys=True).encode()).hexdigest(), item[0]),
-    )
-    orig_to_anon = {name: f"TEMP_SCH_{idx:02d}" for idx, (name, _) in enumerate(ranked, 1)}
-    anon_to_orig = {anon: orig for orig, anon in orig_to_anon.items()}
+def apply_schedule_map(model, orig_to_anon):
+    """Apply an existing original-to-anonymized temperature schedule mapping to any epJSON copy."""
     casefold_map = {orig.casefold(): anon for orig, anon in orig_to_anon.items()}
 
     def rewrite(node):
@@ -109,11 +121,25 @@ def anonymize_schedules(model):
 
     out = rewrite(copy.deepcopy(model))
     if "Schedule:Compact" in out:
-        remapped = {}
-        for name, fields in out["Schedule:Compact"].items():
-            remapped[orig_to_anon.get(name, name)] = fields
-        out["Schedule:Compact"] = remapped
-    return out, orig_to_anon, anon_to_orig
+        out["Schedule:Compact"] = {orig_to_anon.get(name, name): fields
+                                   for name, fields in out["Schedule:Compact"].items()}
+    return out
+
+
+def anonymize_schedules(model):
+    """Replace temperature Schedule:Compact names with content-hashed opaque IDs."""
+    temp_items = [
+        (name, fields)
+        for name, fields in model.get("Schedule:Compact", {}).items()
+        if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
+    ]
+    ranked = sorted(
+        temp_items,
+        key=lambda item: (hashlib.sha256(json.dumps(item[1], sort_keys=True).encode()).hexdigest(), item[0]),
+    )
+    orig_to_anon = {name: f"TEMP_SCH_{idx:02d}" for idx, (name, _) in enumerate(ranked, 1)}
+    anon_to_orig = {anon: orig for orig, anon in orig_to_anon.items()}
+    return apply_schedule_map(model, orig_to_anon), orig_to_anon, anon_to_orig
 
 
 def _legal_temp_schedules(model):

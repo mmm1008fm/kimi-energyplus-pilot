@@ -9,8 +9,9 @@ import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from methods import (anonymize_schedules, diagnostics_split, model_context,
-                     open_loss, ranked_schedule_edits)
+from methods import (anonymize_schedules, apply_schedule_map,
+                     diagnostics_split, model_context, open_loss,
+                     ranked_schedule_edits)
 from pilot import parse_json_action
 from simulation import (CASES, HEAT, WEATHER, InvalidThermostatReference,
                         fetch, load_case, patched, save, score_multi,
@@ -56,10 +57,11 @@ def _eval_stage2(action, broken, simulate, refs, include_zone):
     fb = diagnostics_split(refs[(8, include_zone)], pub, include_zone=include_zone)
     try:
         hid = simulate(candidate, 22, include_zone)
-        res = score_multi(refs[(22, include_zone)], hid, include_zone=include_zone)
+        true_zone_rmse_c = None
         if not include_zone:
             true_hid = simulate(candidate, 22, True)
-            res["true_zone_rmse_c"] = score_multi(refs[(22, True)], true_hid, include_zone=True)["zone_rmse_c"]
+            true_zone_rmse_c = score_multi(refs[(22, True)], true_hid, include_zone=True)["zone_rmse_c"]
+        res = score_multi(refs[(22, include_zone)], hid, include_zone=include_zone, true_zone_rmse_c=true_zone_rmse_c)
     except InvalidThermostatReference as exc:
         res = {"pass": False, "error": str(exc)}
     return res, fb
@@ -70,7 +72,7 @@ def run_stage2_case(name, regime, work, exe, weather, api, arms=STAGE2_ARMS, max
     _, _, zone, field, _ = case
     clean_orig, broken_orig, oracle_orig = load_case(work, exe, case)
     clean, orig_to_anon, _ = anonymize_schedules(clean_orig)
-    broken, _, _ = anonymize_schedules(broken_orig)
+    broken = apply_schedule_map(broken_orig, orig_to_anon)
     oracle = {**oracle_orig, "schedule": orig_to_anon[oracle_orig["schedule"]]}
     month = 1 if field == HEAT else 7
     include_zone = (regime == "anonymized_known_zone")

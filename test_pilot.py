@@ -10,10 +10,12 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
+from coupled_pilot import parse_json_edits
 from kimi_client import BASE, MODEL, OUTPUT_LIMIT, MeteredClient
-from methods import anonymize_schedules, graph_patch, model_context, ranked_schedule_edits
+from methods import (anonymize_schedules, apply_schedule_map, diagnostics_split,
+                     graph_patch, model_context, ranked_schedule_edits)
 from pilot import evaluate_patch, parse_json_action, report, run_case
-from simulation import COOL, DUAL, HEAT, patched_multi
+from simulation import COOL, DUAL, HEAT, SPM, SPM_FIELD, patched_any, patched_multi, score_multi
 
 
 class BillingTests(unittest.TestCase):
@@ -197,6 +199,62 @@ class MethodsAndStage2Tests(unittest.TestCase):
                 {"object": "Z1 Dual", "field": HEAT, "schedule": "Office_Clg"},
                 {"object": "Z1 Dual", "field": HEAT, "schedule": "Kitchen_Htg"},
             ])
+
+    def test_patched_any_hierarchical_bm25_and_score_multi_gating(self):
+        model = {
+            "Zone": {"Z1": {"floor_area": 100}},
+            "ZoneControl:Thermostat": {
+                "Z1 Ctrl": {"zone_or_zonelist_name": "Z1", "control_1_object_type": DUAL, "control_1_name": "Z1 Dual"}
+            },
+            DUAL: {"Z1 Dual": {HEAT: "H1", COOL: "C1"}},
+            SPM: {"Loop SPM": {SPM_FIELD: "L1"}, "Boiler SPM": {SPM_FIELD: "L1"}},
+            "PlantLoop": {"HeatSys1": {"loop_temperature_setpoint_node_name": "N1"}},
+            "Schedule:Compact": {
+                "H1": {"schedule_type_limits_name": "Temperature", "data": [1]},
+                "C1": {"schedule_type_limits_name": "Temperature", "data": [2]},
+                "L1": {"schedule_type_limits_name": "Temperature", "data": [3]},
+            },
+            "BuildingSurface:Detailed": {"Wall_1": {"vertices": [0, 0, 0]}},
+        }
+        anon, o2a, _ = anonymize_schedules(model)
+        broken = {**model, SPM: {"Loop SPM": {SPM_FIELD: "H1"}, "Boiler SPM": {SPM_FIELD: "H1"}}}
+        broken_anon = apply_schedule_map(broken, o2a)
+        self.assertEqual(broken_anon[SPM]["Loop SPM"][SPM_FIELD], o2a["H1"])
+
+        hier = model_context(broken_anon, None, "hierarchical_summary")
+        self.assertIn("SetpointManager:Scheduled", hier)
+        self.assertIn("PlantLoop", hier)
+        self.assertNotIn("BuildingSurface:Detailed", hier)
+
+        bm = model_context(broken_anon, None, "bm25")
+        self.assertIn("SetpointManager:Scheduled", bm)
+
+        fixed = patched_any(broken_anon, [
+            {"object": "Loop SPM", "field": SPM_FIELD, "schedule": o2a["L1"]},
+            {"object": "Boiler SPM", "field": SPM_FIELD, "schedule": o2a["L1"]},
+        ])
+        self.assertEqual(fixed[SPM]["Boiler SPM"][SPM_FIELD], o2a["L1"])
+        with self.assertRaises(ValueError):
+            patched_any(broken_anon, [{"object": "NoSuch", "field": SPM_FIELD, "schedule": o2a["L1"]}])
+
+        ref = [[1, 8 + i // 24, i % 24 + 1, 0, 100.0, 50.0, 21.0] for i in range(168)]
+        obs = [[1, 8 + i // 24, i % 24 + 1, 0, 100.0, 50.0, 22.0] for i in range(168)]
+        split = diagnostics_split(ref, obs, include_zone=False)
+        self.assertEqual(len(split["weekday_observed_minus_reference"]), 24)
+        self.assertEqual(len(split["weekend_observed_minus_reference"]), 24)
+        self.assertTrue(score_multi(ref, obs, include_zone=False)["pass"])
+        self.assertFalse(score_multi(ref, obs, include_zone=False, true_zone_rmse_c=1.0)["pass"])
+        self.assertTrue(score_multi(ref, obs, include_zone=False, true_zone_rmse_c=0.15)["pass"])
+
+    def test_coupled_json_parser_and_reasoning_effort_validation(self):
+        arr = [{"object": "Loop SPM", "field": SPM_FIELD, "schedule": "TEMP_SCH_01"}]
+        self.assertEqual(parse_json_edits(json.dumps(arr), "stop"), arr)
+        self.assertEqual(parse_json_edits(f"```json\n{json.dumps(arr[0])}\n```", "stop"), arr)
+        self.assertIsNone(parse_json_edits(json.dumps(arr), "length"))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, MOONSHOT_API_KEY="offline-fixture"):
+            api = MeteredClient(Path(tmp), 1.0)
+            with self.assertRaisesRegex(ValueError, "Invalid reasoning_effort"):
+                api.call("bad", [{"role": "user", "content": "x"}], reasoning_effort="extreme")
 
 
 if __name__ == "__main__":
