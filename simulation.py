@@ -107,6 +107,32 @@ def patched(model, action):
     return result
 
 
+def patched_multi(model, edits):
+    """Apply 1 or 2 validated thermostat schedule edits to a copy of the model."""
+    if isinstance(edits, dict):
+        edits = [edits]
+    if not isinstance(edits, list) or not (1 <= len(edits) <= 2):
+        raise ValueError("Expected 1 or 2 edit dicts")
+    seen_slots = set()
+    result = copy.deepcopy(model)
+    for action in edits:
+        if not isinstance(action, dict) or set(action) != {"object", "field", "schedule"}:
+            raise ValueError("Expected exactly object, field and schedule")
+        if not all(isinstance(v, str) for v in action.values()):
+            raise ValueError("Patch values must be strings")
+        obj, field, schedule = (action[k] for k in ("object", "field", "schedule"))
+        if obj not in result[DUAL] or field not in (HEAT, COOL):
+            raise ValueError("Unknown thermostat or reference field")
+        if result["Schedule:Compact"].get(schedule, {}).get("schedule_type_limits_name", "").lower() != "temperature":
+            raise ValueError("Expected an existing temperature schedule")
+        slot = (obj, field)
+        if slot in seen_slots:
+            raise ValueError("Duplicate (object, field) slot in multi-edit patch")
+        seen_slots.add(slot)
+        result[DUAL][obj][field] = schedule
+    return result
+
+
 def traces(work, exe, weather, model, zone, month, start, on_lookup=None):
     doc = {k: v for k, v in model.items() if not k.startswith("Output:")}
     doc["RunPeriod"] = {"Trial": {"begin_month": month, "end_month": month,
@@ -169,3 +195,104 @@ def score(reference, observed):
     power = rmse(4) / max(r[4] for r in reference)
     temp = rmse(5)
     return {"power_nrmse": power, "zone_rmse_c": temp, "pass": power <= 0.01 and temp <= 0.2}
+
+
+def traces_multi(work, exe, weather, model, zone, month, start, on_lookup=None):
+    """Simulate 168 hourly rows with Electricity:Facility, NaturalGas:Facility, and optional Zone temp."""
+    doc = {k: v for k, v in model.items() if not k.startswith("Output:")}
+    doc["RunPeriod"] = {"Trial": {"begin_month": month, "end_month": month,
+        "begin_day_of_month": start, "end_day_of_month": start + 6,
+        "day_of_week_for_start_day": "Monday", "use_weather_file_daylight_saving_period": "No"}}
+    doc["SimulationControl"] = copy.deepcopy(doc["SimulationControl"])
+    for settings in doc["SimulationControl"].values():
+        settings.update(run_simulation_for_sizing_periods="No", run_simulation_for_weather_file_run_periods="Yes")
+    doc["Output:SQLite"] = {"SQL": {"option_type": "Simple"}}
+    doc["Output:Meter"] = {
+        "Elec": {"key_name": "Electricity:Facility", "reporting_frequency": "Hourly"},
+        "Gas": {"key_name": "NaturalGas:Facility", "reporting_frequency": "Hourly"},
+    }
+    if zone is not None:
+        doc["Output:Variable"] = {"Zone": {"key_value": zone, "variable_name": "Zone Mean Air Temperature",
+                                           "reporting_frequency": "Hourly"}}
+    data = json.dumps(doc, sort_keys=True, allow_nan=False).encode()
+    weather_digest = hashlib.sha256(Path(weather).read_bytes()).digest()
+    cache = work / "traces-multi-v1" / (hashlib.sha256(weather_digest + data).hexdigest() + ".json")
+    if cache.exists():
+        if on_lookup:
+            on_lookup(True)
+        return json.loads(cache.read_bytes())
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        out = Path(tmp)
+        path = out / "model.epJSON"
+        path.write_bytes(data)
+        if on_lookup:
+            on_lookup(False)
+        invoke(exe, ["-w", weather, "-d", out, path], out)
+        db = sqlite3.connect(out / "eplusout.sql")
+        try:
+            if zone is not None:
+                rows = db.execute("""
+                    SELECT t.Month,t.Day,t.Hour,t.Minute,d.Name,r.Value
+                    FROM ReportData r JOIN ReportDataDictionary d USING(ReportDataDictionaryIndex)
+                    JOIN Time t USING(TimeIndex) JOIN EnvironmentPeriods e USING(EnvironmentPeriodIndex)
+                    WHERE e.EnvironmentType=3 AND coalesce(t.WarmupFlag,0)=0
+                      AND d.ReportingFrequency='Hourly' AND
+                      (d.Name='Electricity:Facility' COLLATE NOCASE OR
+                       d.Name='NaturalGas:Facility' COLLATE NOCASE OR
+                       (d.Name='Zone Mean Air Temperature' AND d.KeyValue=? COLLATE NOCASE))
+                    ORDER BY t.TimeIndex
+                """, (zone,)).fetchall()
+            else:
+                rows = db.execute("""
+                    SELECT t.Month,t.Day,t.Hour,t.Minute,d.Name,r.Value
+                    FROM ReportData r JOIN ReportDataDictionary d USING(ReportDataDictionaryIndex)
+                    JOIN Time t USING(TimeIndex) JOIN EnvironmentPeriods e USING(EnvironmentPeriodIndex)
+                    WHERE e.EnvironmentType=3 AND coalesce(t.WarmupFlag,0)=0
+                      AND d.ReportingFrequency='Hourly' AND
+                      (d.Name='Electricity:Facility' COLLATE NOCASE OR
+                       d.Name='NaturalGas:Facility' COLLATE NOCASE)
+                    ORDER BY t.TimeIndex
+                """).fetchall()
+        finally:
+            db.close()
+    series = {}
+    for m, day, hour, minute, variable, value in rows:
+        stamp = (m, day, hour, minute)
+        point = series.setdefault(stamp, {"G": 0.0})
+        vlow = variable.lower()
+        if vlow == "electricity:facility":
+            key, val = "E", value / 3600
+        elif vlow == "naturalgas:facility":
+            key, val = "G", value / 3600
+        else:
+            key, val = "C", value
+        if (key != "G" and key in point) or not math.isfinite(val):
+            raise ValueError("Duplicate or non-finite measurement")
+        point[key] = val
+    expected_keys = 3 if zone is not None else 2
+    if len(series) != 168 or any(len(v) != expected_keys for v in series.values()):
+        raise ValueError(f"Expected aligned hourly series of length 168; found {len(series)} hours")
+    if zone is not None:
+        result = [[*stamp, p["E"], p["G"], p["C"]] for stamp, p in sorted(series.items())]
+    else:
+        result = [[*stamp, p["E"], p["G"]] for stamp, p in sorted(series.items())]
+    save(cache, result)
+    return result
+
+
+def score_multi(reference, observed, include_zone=True):
+    if len(reference) != 168 or [r[:4] for r in reference] != [r[:4] for r in observed]:
+        raise ValueError("Incompatible weather-period timestamps")
+    def rmse(col):
+        return math.sqrt(sum((r[col] - o[col]) ** 2 for r, o in zip(reference, observed)) / len(reference))
+    elec = rmse(4) / max(max(r[4] for r in reference), 1e-12)
+    peak_gas = max(r[5] for r in reference)
+    gas = (rmse(5) / peak_gas) if peak_gas > 0 else 0.0
+    passed = elec <= 0.01 and (peak_gas == 0 or gas <= 0.01)
+    out = {"elec_nrmse": elec, "gas_nrmse": gas}
+    if include_zone:
+        temp = rmse(6)
+        out["zone_rmse_c"] = temp
+        passed = passed and temp <= 0.2
+    out["pass"] = passed
+    return out

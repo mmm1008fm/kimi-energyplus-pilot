@@ -19,6 +19,7 @@ FIELDS = (
     "unknown_zone_single_edits",
     "coupled_two_fault_pairs",
     "full_model_chars",
+    "nogeom_hvac_chars",
     "graph_context_chars",
 )
 
@@ -34,9 +35,11 @@ def audit_case(case, work, exe):
         for sched in clean.get("Schedule:Compact", {}).values()
         if sched.get("schedule_type_limits_name", "").casefold() == "temperature"
     )
-    known_single = 2 * max(temp_schedules - 1, 0)
+    k = max(temp_schedules - 1, 0)
+    known_single = 2 * k
     unknown_single = thermostats * known_single
-    coupled_pairs = unknown_single * max(unknown_single - 1, 0) // 2
+    slots = 2 * thermostats
+    coupled_pairs = (slots * max(slots - 1, 0) // 2) * k * k
     return {
         "building": name,
         "zones": zones,
@@ -46,6 +49,7 @@ def audit_case(case, work, exe):
         "unknown_zone_single_edits": unknown_single,
         "coupled_two_fault_pairs": coupled_pairs,
         "full_model_chars": len(model_context(broken, zone, "full")),
+        "nogeom_hvac_chars": len(model_context(broken, zone, "nogeom_hvac")),
         "graph_context_chars": len(model_context(broken, zone, "graph_context")),
     }
 

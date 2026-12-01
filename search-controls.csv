@@ -5,8 +5,8 @@ FullServiceRestaurant,two_proposals,2,0.0006702945930056307,1.8465767848644525,F
 FullServiceRestaurant,search,11,0.0,0.0,True
 MediumOffice,two_proposals,1,0.0,0.0,True
 MediumOffice,search,1,0.0,0.0,True
-Warehouse,two_proposals,2,0.0021439383961499676,7.595400411565945,False
-Warehouse,search,9,0.0,0.0,True
+Warehouse,two_proposals,2,0.0018041150621918654,3.2646194331486043,False
+Warehouse,search,8,0.0,0.0,True
 QuickServiceRestaurant,two_proposals,2,0.0,0.0,True
 QuickServiceRestaurant,search,2,0.0,0.0,True
 Stand-aloneRetail,two_proposals,1,0.0,0.0,True

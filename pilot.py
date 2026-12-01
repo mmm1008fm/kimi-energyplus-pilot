@@ -94,18 +94,17 @@ def run_case(case, work, exe, weather, api, arms=ARMS, replicate=1, *, prepared=
     initial_residuals = initial_feedback["observed_minus_reference"]
     for arm in arms:
         evidence = model_context(broken, zone, arm)
-        prompt = f"Affected zone: {zone}\nOpen-week errors: {diagnostic}\nModel records:\n{evidence}"
-        feedback = ""
+        prompt = f"Model records:\n{evidence}\nAffected zone: {zone}\nOpen-week errors: {diagnostic}"
         best_loss = open_loss(initial_residuals, initial_residuals)
         selected = {"action": None, "selected_step": 0, **damaged}
         totals = Counter()
+        messages = [{"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": prompt}]
         for step in (1, 2):
-            messages = [{"role": "system", "content": SYSTEM},
-                        {"role": "user", "content": prompt + feedback}]
             label = f"{name}/{arm}/{step}"
             if replicate != 1:
                 label = f"replicate-{replicate}/{label}"
-            record = api.call(label, messages, (12000 if step == 1 else 16000) if arm != "full" else None)
+            record = api.call(label, list(messages), (12000 if step == 1 else 16000) if arm != "full" else None)
             action = parse_json_action(record["content"], record["finish_reason"])
             counts.clear()
             if action is None:
@@ -136,10 +135,10 @@ def run_case(case, work, exe, weather, api, arms=ARMS, replicate=1, *, prepared=
                          "cached_tokens": details.get("cached_tokens"), "cache_write_tokens": details.get("cache_write_tokens"),
                          "usage": usage, "finish_reason": record["finish_reason"],
                          "elapsed_s": record["elapsed_s"]})
-            if best_loss == 0:
+            if best_loss == 0 or step == 2:
                 break
-            # Independent single-turn repair prompts contain only the previous proposal and public diagnostics.
-            feedback = "\nPrevious proposal: " + json.dumps(action) + "\nOpen-week evaluation: " + json.dumps(public)
+            messages.append({"role": "assistant", "content": record["content"] or "{}"})
+            messages.append({"role": "user", "content": "Open-week evaluation of your previous proposal: " + json.dumps(public)})
         rows.append({"case": name, "method": f"{arm}_selected", "replicate": replicate, **selected,
                      "open_loss": best_loss, **{key: totals[key] for key in POLICY_COUNTERS}})
     return rows
@@ -175,14 +174,15 @@ def main():
     parser.add_argument("--energyplus", default=shutil.which("energyplus"), help="EnergyPlus 22.1.0 executable")
     parser.add_argument("--work", type=Path, default=Path("runs"))
     parser.add_argument("--cases", type=int, choices=range(5,11), default=8)
+    parser.add_argument("--start-case", type=int, choices=range(1,11), default=1)
     parser.add_argument("--budget-usd", type=float, default=10)
     parser.add_argument("--arms", nargs="+", choices=ARMS, default=ARMS)
     parser.add_argument("--replicate", type=int, default=1, help="Independent generation index; resumes the same index")
     args = parser.parse_args()
     if not args.energyplus or not math.isfinite(args.budget_usd) or args.budget_usd <= 0:
         parser.error("Provide --energyplus PATH and a positive finite budget")
-    if args.replicate < 1 or len(set(args.arms)) != len(args.arms):
-        parser.error("Replicate must be positive and arms must be distinct")
+    if args.start_case > args.cases or args.replicate < 1 or len(set(args.arms)) != len(args.arms):
+        parser.error("Invalid case range, replicate, or arms")
     exe = Path(args.energyplus).resolve()
     if "22.1.0-ed759b17ee" not in subprocess.check_output([str(exe), "--version"], text=True):
         parser.error("EnergyPlus 22.1.0 (ed759b17ee) is required")
@@ -196,11 +196,14 @@ def main():
         if args.replicate != 1:
             directory = directory / f"replicate-{args.replicate}"
             directory.mkdir(exist_ok=True)
+        if args.start_case != 1:
+            directory = directory / f"slice-{args.start_case}-{args.cases}"
+            directory.mkdir(exist_ok=True)
     weather = fetch(work, "weather", WEATHER, "c48d6ffdc7f64ebd7a1293515ffd6154c6a6dd68")
     rows = []
-    for case in CASES[:args.cases]:
+    for case in CASES[args.start_case - 1 : args.cases]:
         rows.extend(run_case(case, work, exe, weather, api, args.arms, args.replicate))
-        summary = report(directory, rows, args.cases)
+        summary = report(directory, rows, args.cases - args.start_case + 1)
         print(f"{case[0]} complete", flush=True)
     print(json.dumps(summary, indent=2))
 

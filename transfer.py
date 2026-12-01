@@ -103,6 +103,44 @@ def main():
                     row[f"{period}_{key}"] = cell[f"{period}_damaged"][key]
             row.update({r["method"]: r["pass"] for r in cell["rows"] if r["method"] in methods})
             writer.writerow(row)
+    if api is not None:
+        calls_path = directory / (Path(filename).stem + "-calls.csv")
+        export_calls_csv(results, calls_path)
+
+
+def export_calls_csv(results, out_path):
+    """Write per-call telemetry rows for evaluated transfer cells."""
+    fields = [
+        "building", "climate", "method", "pass", "power_nrmse", "zone_rmse_c",
+        "proposals", "prompt_tokens", "cached_tokens", "completion_tokens",
+        "reasoning_tokens", "cost_usd", "elapsed_s", "completion_id",
+        "payload_sha256", "finish_reason", "action",
+    ]
+    with Path(out_path).open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        for cell in results:
+            for r in cell.get("rows", []):
+                if "usage" in r or r.get("method") in ("damaged", "oracle", "graph", "two_proposal_search"):
+                    writer.writerow({
+                        "building": cell["building"],
+                        "climate": cell["climate"],
+                        "method": r.get("method"),
+                        "pass": r.get("pass"),
+                        "power_nrmse": r.get("power_nrmse"),
+                        "zone_rmse_c": r.get("zone_rmse_c"),
+                        "proposals": r.get("proposals"),
+                        "prompt_tokens": r.get("prompt_tokens"),
+                        "cached_tokens": r.get("cached_tokens"),
+                        "completion_tokens": r.get("completion_tokens"),
+                        "reasoning_tokens": r.get("reasoning_tokens"),
+                        "cost_usd": r.get("cost_usd"),
+                        "elapsed_s": r.get("elapsed_s"),
+                        "completion_id": r.get("completion_id"),
+                        "payload_sha256": r.get("payload_sha256"),
+                        "finish_reason": r.get("finish_reason"),
+                        "action": json.dumps(r.get("action")),
+                    })
 
 
 if __name__ == "__main__":

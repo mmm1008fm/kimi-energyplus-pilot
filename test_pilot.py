@@ -11,8 +11,9 @@ import httpx
 from openai import OpenAI
 
 from kimi_client import BASE, MODEL, OUTPUT_LIMIT, MeteredClient
+from methods import anonymize_schedules, graph_patch, model_context, ranked_schedule_edits
 from pilot import evaluate_patch, parse_json_action, report, run_case
-from simulation import COOL, DUAL, HEAT
+from simulation import COOL, DUAL, HEAT, patched_multi
 
 
 class BillingTests(unittest.TestCase):
@@ -109,6 +110,93 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(parse_json_action(f"```\n{raw}\n```", "stop"), expected)
         self.assertIsNone(parse_json_action(raw, "length"))
         self.assertIsNone(parse_json_action("[]", "stop"))
+
+    def test_multi_turn_history_and_static_prefix_ordering(self):
+        prompts = []
+        class Api:
+            def call(api, label, messages, short_limit):
+                prompts.append(list(messages))
+                if label.endswith("/1"):
+                    bad = {"object": "zone DualSPSched", "field": HEAT, "schedule": "cool"}
+                    return {"finish_reason": "stop", "content": json.dumps(bad),
+                            "usage": {"prompt_tokens": 100, "completion_tokens": 20}, "cost_usd": .0004,
+                            "model": MODEL, "elapsed_s": 1, "replayed": False}
+                return {"finish_reason": "stop", "content": json.dumps(self.gold),
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 20}, "cost_usd": .0005,
+                        "model": MODEL, "elapsed_s": 1, "replayed": False}
+        def traces(work, exe, weather, model, zone, month, start, on_lookup):
+            current = model[DUAL]["zone DualSPSched"][HEAT]
+            on_lookup(True)
+            temp = 20 if current == "correct" else (26 if current == "cool" else 24)
+            return [[month, start+i//24, i%24+1, 0, 10, temp] for i in range(168)]
+        with (patch("pilot.load_case", return_value=(self.clean, self.broken, self.gold)),
+              patch("pilot.graph_patch", return_value=self.gold),
+              patch("pilot.model_context", return_value="STATIC_MODEL_JSON"),
+              patch("pilot.traces", side_effect=traces)):
+            run_case(self.case, None, None, None, Api(), arms=("full",))
+        self.assertEqual(len(prompts), 2)
+        first_user = prompts[0][1]["content"]
+        self.assertLess(first_user.index("Model records:\nSTATIC_MODEL_JSON"), first_user.index("Affected zone:"))
+        self.assertEqual(len(prompts[1]), 4)
+        self.assertEqual(prompts[1][2]["role"], "assistant")
+        self.assertEqual(prompts[1][3]["role"], "user")
+
+
+class MethodsAndStage2Tests(unittest.TestCase):
+    def test_graph_patch_and_ranked_edits_never_emit_noop(self):
+        model = {
+            "ZoneControl:Thermostat": {
+                "Z1 Ctrl": {"zone_or_zonelist_name": "Z1", "control_1_object_type": DUAL, "control_1_name": "Z1 Dual"}
+            },
+            DUAL: {
+                "Z1 Dual": {HEAT: "H1", COOL: "C1"}
+            },
+            "Schedule:Compact": {
+                "H1": {"schedule_type_limits_name": "Temperature"},
+                "H2": {"schedule_type_limits_name": "Temperature"},
+                "C1": {"schedule_type_limits_name": "Temperature"},
+            },
+        }
+        patch_first = graph_patch(model, "Z1")
+        self.assertNotEqual(patch_first["schedule"], model[DUAL]["Z1 Dual"][patch_first["field"]])
+        edits = list(ranked_schedule_edits(model, "Z1"))
+        self.assertEqual(len(edits), 4)
+        for e in edits:
+            self.assertNotEqual(e["schedule"], model[DUAL]["Z1 Dual"][e["field"]])
+
+    def test_anonymize_nogeom_and_patched_multi(self):
+        model = {
+            "ZoneControl:Thermostat": {
+                "Z1 Ctrl": {"zone_or_zonelist_name": "Z1", "control_1_object_type": DUAL, "control_1_name": "Z1 Dual"}
+            },
+            DUAL: {
+                "Z1 Dual": {HEAT: "Kitchen_Htg", COOL: "Office_Clg"}
+            },
+            "Schedule:Compact": {
+                "Kitchen_Htg": {"schedule_type_limits_name": "Temperature", "data": [1]},
+                "Office_Clg": {"schedule_type_limits_name": "Temperature", "data": [2]},
+            },
+            "BuildingSurface:Detailed": {"Wall_1": {"vertices": [0, 0, 0]}},
+        }
+        anon, orig_to_anon, anon_to_orig = anonymize_schedules(model)
+        dumped = json.dumps(anon)
+        self.assertNotIn("Kitchen_Htg", dumped)
+        self.assertNotIn("Office_Clg", dumped)
+        self.assertEqual(set(anon_to_orig.values()), {"Kitchen_Htg", "Office_Clg"})
+        nogeom = model_context(anon, None, "nogeom_hvac")
+        self.assertNotIn("BuildingSurface:Detailed", nogeom)
+        self.assertIn("ZoneControl:Thermostat", nogeom)
+        patched = patched_multi(model, [
+            {"object": "Z1 Dual", "field": HEAT, "schedule": "Office_Clg"},
+            {"object": "Z1 Dual", "field": COOL, "schedule": "Kitchen_Htg"},
+        ])
+        self.assertEqual(patched[DUAL]["Z1 Dual"][HEAT], "Office_Clg")
+        self.assertEqual(patched[DUAL]["Z1 Dual"][COOL], "Kitchen_Htg")
+        with self.assertRaises(ValueError):
+            patched_multi(model, [
+                {"object": "Z1 Dual", "field": HEAT, "schedule": "Office_Clg"},
+                {"object": "Z1 Dual", "field": HEAT, "schedule": "Kitchen_Htg"},
+            ])
 
 
 if __name__ == "__main__":

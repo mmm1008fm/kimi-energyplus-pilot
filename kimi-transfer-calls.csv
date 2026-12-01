@@ -1,0 +1,8 @@
+building,climate,method,pass,power_nrmse,zone_rmse_c,proposals,prompt_tokens,cached_tokens,completion_tokens,reasoning_tokens,cost_usd,elapsed_s,completion_id,payload_sha256,finish_reason,action
+SwimmingPool,Chicago,damaged,False,0.00013271329819007066,0.46316856916754606,,,,,,,,,,,null
+SwimmingPool,Chicago,oracle,True,0.0,0.0,,,,,,,,,,,"{""object"": ""DualSetPointPool"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""Htg-SetP-Sch-Pool""}"
+SwimmingPool,Chicago,graph,False,0.0002985285284342836,0.5277074788160392,,,,,,,,,,,"{""object"": ""DualSetPointPool"", ""field"": ""cooling_setpoint_temperature_schedule_name"", ""schedule"": ""Clg-SetP-Sch""}"
+SwimmingPool,Chicago,bm25_1,True,0.0,0.0,1,6586,,213,169,0.015302,9.67,chatcmpl-6b0ea404405c7ed180dd76dd,0c778bc1dfadc2cceb7f8aaac89bded87501a80240d7ef8829212ca98f82d067,stop,"{""object"": ""DualSetPointPool"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""Htg-SetP-Sch-Pool""}"
+SwimmingPool,Chicago,graph_context_1,True,0.0,0.0,1,1634,,332,288,0.006588,10.952,chatcmpl-6b0ea40d117a2c4fe7ab572e,9bf9ce5b4895043920c807a5cc404afee3afc5d982a08683fe4b8c8a9a1d0782,stop,"{""object"": ""DualSetPointPool"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""Htg-SetP-Sch-Pool""}"
+SwimmingPool,Chicago,full_1,True,0.0,0.0,1,31263,,240,196,0.064926,11.49,chatcmpl-6b0ea41b6a9a27a769f38c9a,608274d182fb3f145b7c5023bb78d7c8d27a2453a5ca5c8f1e7e9d01b9d2b787,stop,"{""object"": ""DualSetPointPool"", ""field"": ""heating_setpoint_temperature_schedule_name"", ""schedule"": ""Htg-SetP-Sch-Pool""}"
+SwimmingPool,Chicago,two_proposal_search,False,0.00013271329819007066,0.46316856916754606,,,,,,,,,,,null

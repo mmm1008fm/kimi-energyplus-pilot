@@ -1,5 +1,7 @@
-"""Model-facing evidence and a deterministic graph baseline."""
+"""Model-facing evidence, anonymization, diagnostics, and deterministic graph baselines."""
 
+import copy
+import hashlib
 import json
 import math
 import re
@@ -11,6 +13,15 @@ Return one JSON object with exactly three string keys: object, field, schedule.
 Use an existing ThermostatSetpoint:DualSetpoint object, one of its two temperature
 schedule reference fields, and an existing temperature schedule. You may retain
 the previous proposal if feedback supports it. Use only the supplied evidence."""
+
+GEOMETRY_TYPES = frozenset({
+    "BuildingSurface:Detailed",
+    "FenestrationSurface:Detailed",
+    "Shading:Building:Detailed",
+    "Shading:Zone:Detailed",
+    "Shading:Site:Detailed",
+    "InternalMass",
+})
 
 
 def words(text):
@@ -32,21 +43,32 @@ def model_context(model, zone, arm):
             for name, fields in sorted(model["Schedule:Compact"].items())
             if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
         )
+    elif arm == "nogeom_hvac":
+        records = [
+            (kind, name, fields)
+            for kind, members in sorted(model.items())
+            if not kind.startswith("Output") and kind not in GEOMETRY_TYPES
+            for name, fields in sorted(members.items())
+        ]
     elif arm in {"full", "bm25"}:
-        records = [(kind, name, fields)
-                   for kind, members in sorted(model.items()) if not kind.startswith("Output")
-                   for name, fields in sorted(members.items())]
+        records = [
+            (kind, name, fields)
+            for kind, members in sorted(model.items())
+            if not kind.startswith("Output")
+            for name, fields in sorted(members.items())
+        ]
     else:
         raise ValueError(f"Unknown evidence arm: {arm}")
     objects = [json.dumps(record, separators=(",", ":")) for record in records]
     if arm != "bm25":
         return "\n".join(objects)
     # Split long objects into windows as well as indexing short objects independently.
-    chunks = [obj[i:i+2000] for obj in objects for i in range(0, len(obj), 1800)]
+    chunks = [obj[i:i + 2000] for obj in objects for i in range(0, len(obj), 1800)]
     counts = [Counter(words(chunk)) for chunk in chunks]
     lengths = [sum(c.values()) for c in counts]
     avg = sum(lengths) / len(lengths)
-    query = sorted(set(words(zone + " ZoneControl ThermostatSetpoint DualSetpoint Schedule Compact "
+    query_seed = (zone + " ") if zone else ""
+    query = sorted(set(words(query_seed + "ZoneControl ThermostatSetpoint DualSetpoint Schedule Compact "
                              "heating cooling setpoint temperature schedule name")))
     idf = {w: math.log(1 + (len(chunks) - df + 0.5) / (df + 0.5))
            for w in query for df in [sum(w in c for c in counts)]}
@@ -61,6 +83,46 @@ def model_context(model, zone, arm):
     return "\n".join(result)
 
 
+def anonymize_schedules(model):
+    """Replace temperature Schedule:Compact names with content-hashed opaque IDs."""
+    temp_items = [
+        (name, fields)
+        for name, fields in model.get("Schedule:Compact", {}).items()
+        if fields.get("schedule_type_limits_name", "").casefold() == "temperature"
+    ]
+    ranked = sorted(
+        temp_items,
+        key=lambda item: (hashlib.sha256(json.dumps(item[1], sort_keys=True).encode()).hexdigest(), item[0]),
+    )
+    orig_to_anon = {name: f"TEMP_SCH_{idx:02d}" for idx, (name, _) in enumerate(ranked, 1)}
+    anon_to_orig = {anon: orig for orig, anon in orig_to_anon.items()}
+    casefold_map = {orig.casefold(): anon for orig, anon in orig_to_anon.items()}
+
+    def rewrite(node):
+        if isinstance(node, dict):
+            return {k: rewrite(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [rewrite(v) for v in node]
+        if isinstance(node, str):
+            return casefold_map.get(node.casefold(), node)
+        return node
+
+    out = rewrite(copy.deepcopy(model))
+    if "Schedule:Compact" in out:
+        remapped = {}
+        for name, fields in out["Schedule:Compact"].items():
+            remapped[orig_to_anon.get(name, name)] = fields
+        out["Schedule:Compact"] = remapped
+    return out, orig_to_anon, anon_to_orig
+
+
+def _legal_temp_schedules(model):
+    return [
+        name for name, schedule in model.get("Schedule:Compact", {}).items()
+        if schedule.get("schedule_type_limits_name", "").casefold() == "temperature"
+    ]
+
+
 def graph_patch(model, zone):
     control = next(v for v in model["ZoneControl:Thermostat"].values()
                    if v["zone_or_zonelist_name"].casefold() == zone.casefold())
@@ -71,13 +133,24 @@ def graph_patch(model, zone):
     target = next(name for name in model[DUAL] if name.casefold() == dual_names[0].casefold())
     current = model[DUAL][target]
     options = []
+    fallback = []
+    legal = _legal_temp_schedules(model)
     for field in (HEAT, COOL):
         peer_counts = Counter(v[field] for name, v in model[DUAL].items() if name != target)
-        for candidate, count in peer_counts.items():
+        for candidate in legal:
+            if candidate == current[field]:
+                continue
+            count = peer_counts[candidate]
             advantage = count - peer_counts[current[field]]
-            if candidate != current[field] and advantage > 0:
+            if advantage > 0:
                 options.append((advantage, field, candidate))
-    _, field, schedule = max(options, default=(0, HEAT, current[HEAT]))
+            fallback.append((-count, field, candidate))
+    if options:
+        _, field, schedule = max(options)
+    elif fallback:
+        _, field, schedule = min(fallback)
+    else:
+        raise ValueError(f"No legal alternative temperature schedule for {target}")
     return {"object": target, "field": field, "schedule": schedule}
 
 
@@ -86,16 +159,44 @@ def diagnostics(reference, observed):
     values = []
     for hour in range(24):
         pairs = list(zip(reference[hour::24], observed[hour::24]))
-        values.append([hour+1, round(sum(b[4]-a[4] for a,b in pairs)/7, 2),
-                       round(sum(b[5]-a[5] for a,b in pairs)/7, 3)])
+        values.append([hour + 1, round(sum(b[4] - a[4] for a, b in pairs) / 7, 2),
+                       round(sum(b[5] - a[5] for a, b in pairs) / 7, 3)])
     return {"columns": ["hour_ending", "mean_power_error_W", "mean_zone_temperature_error_C"],
             "observed_minus_reference": values}
+
+
+def diagnostics_split(reference, observed, include_zone=True):
+    """Return weekday (Mon-Fri) and weekend (Sat-Sun) signed 24h mean residuals."""
+    cols = ["hour_ending", "mean_elec_error_W", "mean_gas_error_W"]
+    if include_zone:
+        cols.append("mean_zone_temp_error_C")
+
+    def bucket(ref_slice, obs_slice):
+        days = len(ref_slice) // 24
+        out = []
+        for hour in range(24):
+            pairs = list(zip(ref_slice[hour::24], obs_slice[hour::24]))
+            row = [
+                hour + 1,
+                round(sum(b[4] - a[4] for a, b in pairs) / days, 2),
+                round(sum(b[5] - a[5] for a, b in pairs) / days, 2),
+            ]
+            if include_zone:
+                row.append(round(sum(b[6] - a[6] for a, b in pairs) / days, 3))
+            out.append(row)
+        return out
+
+    return {
+        "columns": cols,
+        "weekday_observed_minus_reference": bucket(reference[:120], observed[:120]),
+        "weekend_observed_minus_reference": bucket(reference[120:], observed[120:]),
+    }
 
 
 def open_loss(residuals, original_residuals):
     """Normalize each channel by its pre-repair RMS using only the public residuals."""
     loss = 0
-    for col in (1, 2):
+    for col in range(1, len(original_residuals[0])):
         scale = sum(row[col] ** 2 for row in original_residuals)
         loss += sum(row[col] ** 2 for row in residuals) / max(scale, 1e-12)
     return loss
@@ -110,9 +211,7 @@ def ranked_schedule_edits(model, zone):
     peers = {field: Counter(v[field] for name, v in model[DUAL].items() if name != target)
              for field in (HEAT, COOL)}
     candidates = []
-    for name, schedule in model["Schedule:Compact"].items():
-        if schedule.get("schedule_type_limits_name", "").lower() != "temperature":
-            continue
+    for name in _legal_temp_schedules(model):
         for field in (HEAT, COOL):
             if name == model[DUAL][target][field] or (name == first["schedule"] and field == first["field"]):
                 continue
