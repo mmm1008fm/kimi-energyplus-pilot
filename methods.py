@@ -73,7 +73,7 @@ def model_context(model, zone, arm):
             if not kind.startswith("Output") and kind not in GEOMETRY_TYPES
             for name, fields in sorted(members.items())
         ]
-    elif arm in {"full", "bm25"}:
+    elif arm in {"full", "bm25", "bm25_50k"}:
         records = [
             (kind, name, fields)
             for kind, members in sorted(model.items())
@@ -83,24 +83,34 @@ def model_context(model, zone, arm):
     else:
         raise ValueError(f"Unknown evidence arm: {arm}")
     objects = [json.dumps(record, separators=(",", ":")) for record in records]
-    if arm != "bm25":
+    if arm not in {"bm25", "bm25_50k"}:
         return "\n".join(objects)
     # Split long objects into windows as well as indexing short objects independently.
     chunks = [obj[i:i + 2000] for obj in objects for i in range(0, len(obj), 1800)]
     counts = [Counter(words(chunk)) for chunk in chunks]
     lengths = [sum(c.values()) for c in counts]
     avg = sum(lengths) / len(lengths)
-    query_seed = (zone + " ") if zone else "SetpointManager Scheduled AirLoopHVAC PlantLoop Boiler Chiller WaterHeater "
+    if zone:
+        query_seed = zone + " "
+    elif arm == "bm25_50k":
+        query_seed = (
+            "SetpointManager Scheduled AirLoopHVAC PlantLoop Boiler Chiller WaterHeater "
+            "Coil Cooling Water Fan VariableVolume availability Controller OutdoorAir economizer "
+            "BuildingSurface Detailed Construction Material "
+        )
+    else:
+        query_seed = "SetpointManager Scheduled AirLoopHVAC PlantLoop Boiler Chiller WaterHeater "
     query = sorted(set(words(query_seed + "ZoneControl ThermostatSetpoint DualSetpoint Schedule Compact "
-                             "heating cooling setpoint temperature schedule name")))
+                             "heating cooling setpoint temperature schedule construction name")))
     idf = {w: math.log(1 + (len(chunks) - df + 0.5) / (df + 0.5))
            for w in query for df in [sum(w in c for c in counts)]}
     scores = [sum(idf[w] * c[w] * 2.2 / (c[w] + 1.2 * (0.25 + 0.75 * n / avg)) for w in query)
               for c, n in zip(counts, lengths)]
+    budget_chars = 50000 if arm == "bm25_50k" else 24000
     result, used = [], 0
     for i in sorted(range(len(chunks)), key=lambda i: -scores[i]):
         size = len(chunks[i]) + 1
-        if used + size <= 24000:
+        if used + size <= budget_chars:
             result.append(chunks[i])
             used += size
     return "\n".join(result)
@@ -124,6 +134,56 @@ def apply_schedule_map(model, orig_to_anon):
         out["Schedule:Compact"] = {orig_to_anon.get(name, name): fields
                                    for name, fields in out["Schedule:Compact"].items()}
     return out
+
+
+FULL_ANON_CLASSES = (
+    ("BLDG", ("Building",)),
+    ("SCH", ("Schedule:Compact",)),
+    ("CONSTR", ("Construction",)),
+    ("MAT", ("Material", "Material:NoMass")),
+)
+
+
+def apply_name_map(model, orig_to_anon, class_names=None):
+    """Apply an original-to-pseudonym mapping across all string values and target class keys."""
+    if class_names is None:
+        class_names = ("Building", "Schedule:Compact", "Construction", "Material", "Material:NoMass")
+    casefold_map = {orig.casefold(): anon for orig, anon in orig_to_anon.items()}
+
+    def rewrite(node):
+        if isinstance(node, dict):
+            return {k: rewrite(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [rewrite(v) for v in node]
+        if isinstance(node, str):
+            return casefold_map.get(node.casefold(), node)
+        return node
+
+    out = rewrite(copy.deepcopy(model))
+    for cls in class_names:
+        if cls in out:
+            out[cls] = {orig_to_anon.get(name, name): fields for name, fields in out[cls].items()}
+    return out
+
+
+def anonymize_model_full(model):
+    """SHA-256-pseudonymize Building, Schedule:Compact, Construction, and Material names while keeping physics."""
+    orig_to_anon = {}
+    all_classes = []
+    for prefix, classes in FULL_ANON_CLASSES:
+        items = []
+        for cls in classes:
+            all_classes.append(cls)
+            for name, fields in model.get(cls, {}).items():
+                items.append((cls, name, fields))
+        ranked = sorted(
+            items,
+            key=lambda it: (hashlib.sha256(json.dumps(it[2], sort_keys=True).encode()).hexdigest(), it[0], it[1]),
+        )
+        for idx, (_, name, _) in enumerate(ranked, 1):
+            orig_to_anon[name] = f"{prefix}_{idx:02d}"
+    anon_to_orig = {anon: orig for orig, anon in orig_to_anon.items()}
+    return apply_name_map(model, orig_to_anon, all_classes), orig_to_anon, anon_to_orig
 
 
 def anonymize_schedules(model):

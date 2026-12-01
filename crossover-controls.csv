@@ -1,0 +1,10 @@
+case,building,method,elec_nrmse,gas_nrmse,gas_rmse_w,max_zone_rmse_c,pass,mean_zone_rmse_c,worst_zone,anon_parity_elec_nrmse,action,proposals,scan_proposals,proposals_to_solve
+D3_MediumOffice_Roof,MediumOffice,damaged,0.1680753315597778,0.11115635636833507,15862.22840335198,1.8726789137850235,False,0.3574598734068958,CORE_TOP,4.030715110995551e-09,null,,,
+D3_MediumOffice_Roof,MediumOffice,oracle,0.0,0.0,0.0,0.0,True,0.0,PERIMETER_TOP_ZN_4,,"[{""class"": ""BuildingSurface:Detailed"", ""object"": ""Building_Roof"", ""field"": ""construction_name"", ""value"": ""CONSTR_08""}]",,,
+D3_MediumOffice_Roof,MediumOffice,classical_search_r1,0.16807533168009883,0.11115868530005013,15862.560746440646,1.8726789141383293,False,0.3574598752810338,CORE_TOP,,"[{""class"": ""SetpointManager:Scheduled"", ""object"": ""SWHSys1 Loop Setpoint Manager"", ""field"": ""schedule_name"", ""value"": ""SCH_24""}]",1,7,7
+D1_LargeOffice_CoolCoil,LargeOffice,damaged,0.08475406218977422,0.0006593462833710059,13.103118051127698,1.5939955135064858,False,0.4405515938032329,PERIMETER_MID_ZN_2,6.490941265454829e-09,null,,,
+D1_LargeOffice_CoolCoil,LargeOffice,oracle,0.0,0.0,0.0,0.0,True,0.0,PERIMETER_TOP_ZN_4,,"[{""class"": ""Coil:Cooling:Water"", ""object"": ""VAV_2_CoolC"", ""field"": ""availability_schedule_name"", ""value"": ""SCH_06""}]",,,
+D1_LargeOffice_CoolCoil,LargeOffice,classical_search_r1,0.08475406218977422,0.0006593462833710059,13.103118051127698,1.5939955135064858,False,0.4405515938032329,PERIMETER_MID_ZN_2,,null,1,2,2
+D2_LargeOffice_OAEcon,LargeOffice,damaged,0.0266767862787349,0.00046398000975866866,49.522758784838274,0.0027413571917953294,False,0.0006434444926280286,PERIMETER_MID_ZN_2,2.3299851957032528e-09,null,,,
+D2_LargeOffice_OAEcon,LargeOffice,oracle,0.0,0.0,0.0,0.0,True,0.0,PERIMETER_TOP_ZN_4,,"[{""class"": ""Controller:OutdoorAir"", ""object"": ""VAV_2_OA_Controller"", ""field"": ""economizer_control_type"", ""value"": ""DifferentialDryBulb""}]",,,
+D2_LargeOffice_OAEcon,LargeOffice,classical_search_r1,0.0266767862787349,0.00046398000975866866,49.522758784838274,0.0027413571917953294,False,0.0006434444926280286,PERIMETER_MID_ZN_2,,null,1,2,2

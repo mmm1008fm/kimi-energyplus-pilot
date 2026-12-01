@@ -13,9 +13,10 @@ from pathlib import Path
 
 from methods import (anonymize_schedules, apply_schedule_map,
                      diagnostics_split, model_context, open_loss)
-from simulation import (DUAL, HEAT, COOL, SPM, SPM_FIELD, WEATHER,
+from simulation import (CLIMATES_3, DUAL, HEAT, COOL, SPM, SPM_FIELD, WEATHER,
                         InvalidThermostatReference, fetch, load_case,
-                        patched_any, save, score_multi, traces_multi)
+                        max_conditioned_zone_rmse, patched_any, save,
+                        score_multi, traces_all_zones, traces_multi)
 
 COUPLED_SYSTEM = """Repair one or two incorrect thermal schedule references in an EnergyPlus building model.
 Temperature schedule names have been anonymized (TEMP_SCH_01, ...).
@@ -142,6 +143,128 @@ def unknown_object_search(broken, simulate, refs, init_res, dmg_hid, max_proposa
         if best_loss == 0:
             break
     return {"proposals": proposals, **best_res}
+
+
+def unknown_object_search_v2(broken, simulate, refs, init_res, dmg_hid, max_proposals=30):
+    """Fair classical search: prioritizes 0-peer orphaned schedules and pairs SetpointManagers sharing a schedule."""
+    legal = sorted(
+        s for s, v in broken.get("Schedule:Compact", {}).items()
+        if v.get("schedule_type_limits_name", "").lower() == "temperature"
+    )
+    spms = sorted(broken.get(SPM, {}).items())
+    # Group SetpointManagers that share the exact same current schedule (coupled loop fault signature).
+    by_cur = defaultdict(list)
+    spm_counts = Counter(v.get(SPM_FIELD) for _, v in spms)
+    dual_counts = Counter(
+        v.get(f) for v in broken.get(DUAL, {}).values() for f in (HEAT, COOL) if v.get(f)
+    )
+    for obj, fields in spms:
+        cur = fields.get(SPM_FIELD)
+        if cur:
+            by_cur[cur].append(obj)
+
+    def orphan_score(sched):
+        # Prioritize schedules completely absent from both DualSetpoint and SetpointManager (0 total peers).
+        return (spm_counts[sched] + dual_counts[sched], spm_counts[sched], sched)
+
+    candidates = []
+    # Coupled 2-edit pairs sharing the same current schedule (e.g., Boiler + Loop or Chiller + Loop).
+    for cur, objs in sorted(by_cur.items()):
+        if len(objs) == 2:
+            for s in sorted(legal, key=orphan_score):
+                if s != cur:
+                    candidates.append((0, orphan_score(s), [{"object": o, "field": SPM_FIELD, "schedule": s} for o in objs]))
+    # Fall back to single-object edits prioritizing orphaned schedules.
+    for obj, fields in spms:
+        cur = fields.get(SPM_FIELD)
+        for s in sorted(legal, key=orphan_score):
+            if s != cur:
+                candidates.append((1, orphan_score(s), [{"object": obj, "field": SPM_FIELD, "schedule": s}]))
+
+    best_loss = open_loss(init_res, init_res)
+    best_res = {**dmg_hid, "action": None}
+    pass_at_3 = False
+    proposals_to_solve = None
+    proposals = 0
+    for _, _, edit in candidates[:max_proposals]:
+        proposals += 1
+        res, fb = _eval_coupled(edit, broken, simulate, refs)
+        if res.get("pass") and proposals_to_solve is None:
+            proposals_to_solve = proposals
+            if proposals <= 3:
+                pass_at_3 = True
+        if "weekday_observed_minus_reference" in fb:
+            rvec = fb["weekday_observed_minus_reference"] + fb["weekend_observed_minus_reference"]
+            loss = open_loss(rvec, init_res)
+            if loss < best_loss:
+                best_loss = loss
+                best_res = {**res, "action": edit}
+        if res.get("pass") and best_loss == 0:
+            break
+    return {
+        "proposals": proposals,
+        "pass_at_3": pass_at_3,
+        "proposals_to_solve": proposals_to_solve,
+        **best_res,
+    }
+
+
+def run_fair_controls_and_zone_audit(work, exe, weather, out_csv):
+    """Run offline Stage-2C fair classical search v2 + all-conditioned-zone RMSE verification on Stage-2C wins."""
+    rows = []
+    for spec in COUPLED_CASES:
+        name, _, month, _, _ = spec
+        clean, broken, oracle = prepare_coupled(work, exe, spec)
+        refs_all = {d: traces_all_zones(work, exe, weather, clean, month, d) for d in (8, 22)}
+        dmg_all_hid = traces_all_zones(work, exe, weather, broken, month, 22)
+        dmg_zmax, dmg_zmean, dmg_zworst = max_conditioned_zone_rmse(refs_all[22], dmg_all_hid, clean)
+        dmg_hid = score_multi(refs_all[22]["facility"], dmg_all_hid["facility"],
+                              include_zone=False, max_zone_rmse_c=dmg_zmax)
+
+        def simulate(model, day):
+            return traces_multi(work, exe, weather, model, None, month, day)
+
+        refs_fac = {d: refs_all[d]["facility"] for d in (8, 22)}
+        faults_fac = {d: simulate(broken, d) for d in (8, 22)}
+        init_fb = diagnostics_split(refs_fac[8], faults_fac[8], include_zone=False)
+        init_res = init_fb["weekday_observed_minus_reference"] + init_fb["weekend_observed_minus_reference"]
+
+        v2 = unknown_object_search_v2(broken, simulate, refs_fac, init_res, dmg_hid, max_proposals=30)
+        # Verify winning action all-zone RMSE as well as oracle all-zone RMSE.
+        ora_all = traces_all_zones(work, exe, weather, patched_any(broken, oracle), month, 22)
+        ora_zmax, ora_zmean, ora_zworst = max_conditioned_zone_rmse(refs_all[22], ora_all, clean)
+        ora_res = score_multi(refs_all[22]["facility"], ora_all["facility"],
+                              include_zone=False, max_zone_rmse_c=ora_zmax)
+
+        rows.append({
+            "case": name, "method": "damaged", "pass": dmg_hid["pass"],
+            "elec_nrmse": dmg_hid["elec_nrmse"], "gas_nrmse": dmg_hid["gas_nrmse"],
+            "max_zone_rmse_c": dmg_zmax, "mean_zone_rmse_c": dmg_zmean, "worst_zone": dmg_zworst,
+            "proposals": 0, "pass_at_3": False, "proposals_to_solve": None, "action": "null",
+        })
+        rows.append({
+            "case": name, "method": "oracle_verified", "pass": ora_res["pass"],
+            "elec_nrmse": ora_res["elec_nrmse"], "gas_nrmse": ora_res["gas_nrmse"],
+            "max_zone_rmse_c": ora_zmax, "mean_zone_rmse_c": ora_zmean, "worst_zone": ora_zworst,
+            "proposals": 0, "pass_at_3": True, "proposals_to_solve": 1, "action": json.dumps(oracle),
+        })
+        v2_zmax = None
+        if v2.get("action"):
+            v2_all = traces_all_zones(work, exe, weather, patched_any(broken, v2["action"]), month, 22)
+            v2_zmax, _, _ = max_conditioned_zone_rmse(refs_all[22], v2_all, clean)
+        rows.append({
+            "case": name, "method": "classical_search_v2", "pass": bool(v2.get("pass")),
+            "elec_nrmse": v2.get("elec_nrmse"), "gas_nrmse": v2.get("gas_nrmse"),
+            "max_zone_rmse_c": v2_zmax, "mean_zone_rmse_c": None, "worst_zone": "",
+            "proposals": v2.get("proposals"), "pass_at_3": v2.get("pass_at_3"),
+            "proposals_to_solve": v2.get("proposals_to_solve"), "action": json.dumps(v2.get("action")),
+        })
+    fields = list(rows[0].keys())
+    with Path(out_csv).open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    return rows
 
 
 def run_coupled_case(spec, work, exe, weather, api, arms=COUPLED_ARMS, max_rounds=3, reasoning_effort="high"):

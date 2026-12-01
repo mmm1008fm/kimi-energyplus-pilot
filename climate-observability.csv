@@ -1,0 +1,10 @@
+climate,fault,month,open_elec_nrmse,open_gas_nrmse,hid_elec_nrmse,hid_gas_nrmse,observable
+Chicago,MediumOffice_RoofEnvelope,1,0.15897,0.11892,0.16808,0.11116,True
+Chicago,LargeOffice_CoolCoilAvail,7,0.07842,0.07488,0.08475,0.00066,True
+Chicago,LargeOffice_OAEconomizer,5,0.07736,0.00034,0.02668,0.00046,True
+Phoenix,MediumOffice_RoofEnvelope,1,0.11744,0.03353,0.1523,0.14363,True
+Phoenix,LargeOffice_CoolCoilAvail,7,0.09202,0.0,0.09581,1e-05,True
+Phoenix,LargeOffice_OAEconomizer,5,0.01231,0.0001,0.00679,0.0,False
+Miami,MediumOffice_RoofEnvelope,1,0.09541,0.01231,0.11598,0.01698,True
+Miami,LargeOffice_CoolCoilAvail,7,0.10187,1e-05,0.08889,1e-05,True
+Miami,LargeOffice_OAEconomizer,5,0.01488,0.0,0.01522,0.0,True

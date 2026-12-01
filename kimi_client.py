@@ -27,7 +27,7 @@ class MeteredClient:
         if not key:
             raise RuntimeError("Set MOONSHOT_API_KEY or save it with the Windows launcher")
         self.client = OpenAI(api_key=key, base_url=BASE,
-                             max_retries=0, timeout=600)
+                             max_retries=0, timeout=900)
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("CREATE TABLE IF NOT EXISTS calls (key TEXT PRIMARY KEY, cost REAL, record TEXT)")
 
@@ -63,16 +63,20 @@ class MeteredClient:
                 raise RuntimeError(f"Budget cap: committed USD {total:.4f}, next reserve {reserve:.4f}")
             con.execute("INSERT INTO calls VALUES (?,?,NULL)", (key, reserve))
         started = time.monotonic()
-        for attempt in range(4):
+        for attempt in range(10):
             try:
                 answer = self.client.chat.completions.create(**payload)
                 break
             except RateLimitError as exc:
-                if attempt == 3:
+                if attempt == 9:
                     self.release(key)
                     raise
                 retry = exc.response.headers.get("retry-after", "")
-                time.sleep(float(retry) if retry.isdigit() else 2 ** (attempt+1))
+                if retry == "0":
+                    time.sleep(0)
+                else:
+                    hdr_wait = float(retry) if retry.isdigit() else 0.0
+                    time.sleep(max(hdr_wait, min(60, 2 ** (attempt + 1))))
             except APIStatusError as exc:
                 if 400 <= exc.status_code < 500 and exc.status_code != 408:
                     self.release(key)
